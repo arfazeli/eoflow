@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "eoflow"
+version = "0.1.0"
+description = "Stiff ODE/DAE integrator with forward sensitivities in JAX"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Arshia Fazeli" }]
+requires-python = ">=3.12"
+dependencies = ["jax"]
+
+[dependency-groups]
+dev = ["pytest", "ruff", "numpy", "scipy", "matplotlib", "casadi"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["eoflow"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["slow: work-precision study (deselected by default)"]
+addopts = "-m 'not slow'"
+
+[tool.ruff]
+line-length = 100
