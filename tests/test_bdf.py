@@ -145,3 +145,20 @@ def test_compile_vs_run_time():
 
     first, second = run(), run()
     print(f"rober: first call (compile + run) {first:.2f} s, second call {second * 1e3:.1f} ms")
+
+
+def test_nan_jacobian_recovers():
+    # y' = -2 sqrt(y), y(0) = 1: closed form (1 - t)^2, so y(1) = 0. Steps near t = 1 predict
+    # y < 0, where f and J are NaN; J must be re-evaluated after the halving, not reused.
+    r = bdf(sqrt_decay, 0.0, jnp.ones(1), 1.0, jnp.zeros(0), rtol=1e-6)
+    assert r.success and r.n_rejected > 0 and abs(float(r.y[0])) <= 1e-6
+
+
+def test_success_on_last_allowed_attempt():
+    def f(t, y, p):
+        return -y
+
+    r = bdf(f, 0.0, jnp.ones(1), 1.0, jnp.zeros(0))
+    n = int(r.n_steps + r.n_rejected)
+    assert bdf(f, 0.0, jnp.ones(1), 1.0, jnp.zeros(0), max_steps=n).success
+    assert not bdf(f, 0.0, jnp.ones(1), 1.0, jnp.zeros(0), max_steps=n - 1).success

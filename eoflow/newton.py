@@ -12,7 +12,7 @@ from jax.scipy.linalg import lu_factor, lu_solve
 class NewtonInfo(NamedTuple):
     converged: jax.Array  # bool
     n_iter: jax.Array  # Newton steps taken
-    n_jac: jax.Array  # Jacobian evaluations + LU factorizations
+    n_jac: jax.Array  # Jacobian evaluations, each followed by one LU factorization
     res_norm: jax.Array  # ‖F(u)‖₂ at return
 
 
@@ -67,7 +67,8 @@ def newton(
         lam, ok = lax.while_loop(ls_cond, ls_body, (1.0, conv | decreases(u + d, fn, 1.0)))
         ok = ok & jnp.isfinite(dn)
         u_new = jnp.where(ok, u + lam * d, u)
-        return u_new, lu, dn, conv, ~ok
+        # Norm of the step actually taken (damped), used as the contraction reference.
+        return u_new, lu, lam * dn, conv, ~ok
 
     def body(s):
         u, lu, has_lu, dprev, k, nj, _, _ = s
@@ -84,8 +85,12 @@ def newton(
             d_s = lu_solve(lu, -f)
             dn_s = wnorm(d_s, u, rtol, atol)
             conv_s = jnp.isfinite(dn_s) & (dn_s <= 1.0)
-            contracts = (dn_s <= theta_max * dprev) & decreases(u + d_s, fn, 1.0)
-            use_stale = has_lu & jnp.isfinite(dn_s) & (conv_s | contracts)
+            # A stale step is used only if it contracts (§ 2.2): then the remaining error
+            # theta / (1 - theta) * dn_s is bounded and conv_s means the tolerance is met.
+            contracts = dn_s <= theta_max * dprev
+            use_stale = (
+                has_lu & jnp.isfinite(dn_s) & contracts & (conv_s | decreases(u + d_s, fn, 1.0))
+            )
 
             def stale(_):
                 return u + d_s, lu, dn_s, conv_s, jnp.array(False), nj

@@ -42,7 +42,7 @@ Details in [docs/SPEC.md](docs/SPEC.md).
 
 ## Verification
 
-Tested against the Bari stiff test set, SUNDIALS IDAS, SciPy, closed-form solutions and finite differences. Accuracy is comparable to IDAS and SciPy at the same tolerance; run time is about twice IDAS's and more than ten times faster than SciPy's BDF.
+Tested against the Bari stiff test set, SUNDIALS IDAS, SciPy, closed-form solutions and finite differences. At the same tolerance the error is within a factor of 2–3 of SciPy BDF's and within an order of magnitude of IDAS's. Run time is 1.5–2.8× IDAS's; SciPy's BDF, driven through jitted JAX callbacks, is 11–16× slower (one machine, varies between runs).
 
 ![Accuracy against run time](docs/work_precision.png)
 

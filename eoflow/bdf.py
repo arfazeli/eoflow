@@ -32,7 +32,7 @@ class BDFResult(NamedTuple):
     success: jax.Array
     n_steps: jax.Array
     n_rejected: jax.Array
-    n_f: jax.Array
+    n_f: jax.Array  # rhs evaluations in setup and corrector, not those inside jacfwd
     n_jac: jax.Array
     n_lu: jax.Array
 
@@ -179,7 +179,8 @@ def bdf(
     def body(s):
         t, D, order, h = s["t"], s["D"], s["order"], s["h"]
         new = dict(s, attempts=s["attempts"] + 1)
-        too_small = h < 10 * jnp.abs(jnp.nextafter(t, jnp.inf) - t)
+        # Written as ~(h >= ...) so a NaN h (e.g. from _initial_step) also fails at once.
+        too_small = ~(h >= 10 * jnp.abs(jnp.nextafter(t, jnp.inf) - t))
 
         # Clip the last step onto tf.
         over = t + h >= tf
@@ -245,13 +246,20 @@ def bdf(
             n_equal=jnp.where(changed_h, 0, jnp.where(accept, n_eq_a, n_equal)),
             J=J,
             lu_ok=lu_ok & ~changed_h & ~refresh,
-            jac_fresh=jnp.where(accept, False, s["jac_fresh"] | refresh),
+            # A non-finite J stays non-fresh after halving, so the next failure re-evaluates
+            # it at the new (smaller-step) prediction instead of reusing it until h underflows.
+            jac_fresh=jnp.where(
+                accept,
+                False,
+                jnp.where(halve, jnp.all(jnp.isfinite(s["J"])), s["jac_fresh"] | refresh),
+            ),
             n_steps=s["n_steps"] + accept.astype(int),
             n_rej=s["n_rej"] + (halve | reject).astype(int),
             n_jac=s["n_jac"] + refresh.astype(int),
         )
         new["status"] = jnp.where(accept & (t_new >= tf), 1, 0)
-        new["status"] = jnp.where(too_small | (new["attempts"] >= max_steps), -1, new["status"])
+        out_of_steps = (new["attempts"] >= max_steps) & (new["status"] != 1)
+        new["status"] = jnp.where(too_small | out_of_steps, -1, new["status"])
         # A too-small step leaves the state untouched apart from the failure flag.
         return jax.tree.map(lambda a, b: jnp.where(too_small, a, b), dict(s, status=-1), new)
 

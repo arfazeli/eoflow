@@ -5,6 +5,7 @@
 # computed here and formatted at write time. Run: `uv run python notebooks/01_integrator.py`.
 
 # %% Setup
+import math
 import sys
 import time
 from pathlib import Path
@@ -255,8 +256,9 @@ ra = bdf(pa.rhs, 0.0, y0c, 180.0, pa.p, n_diff=5, rtol=1e-6, atol=1e-6)
 E_bad = metric(ra.y, pa.y_ref, 1e-6, 1e-6)
 y6_init = float(y0c[5])
 y6_true = float(pa.y0[5])
-rs = bdf(sqrt_decay, 0.0, jnp.array([1.0]), 0.9, jnp.zeros(0), rtol=1e-8, atol=1e-10)
-sqrt_rel = float(abs(rs.y[0] - 0.01) / 0.01)
+# tf = 1 is where y reaches 0: steps near the end predict y < 0, where f and J are NaN.
+rs = bdf(sqrt_decay, 0.0, jnp.array([1.0]), 1.0, jnp.zeros(0), rtol=1e-6)
+sqrt_abs = float(abs(rs.y[0]))
 pr = PROBLEMS["rober"]
 MAXS = 20
 rf = bdf(pr.rhs, pr.t0, pr.y0, pr.tf, pr.p, rtol=1e-6, atol=1e-10, max_steps=MAXS)
@@ -360,9 +362,12 @@ a("Reference for the Broyden root: SciPy `root(method='hybr')`. Order from the l
   "errors above 1e-13.\n")  # fmt: skip
 
 a("### 2.d Sensitivities\n")
-a(f"E_S = max |S - S_ref| / (rtol max|S_ref| + rtol |S_ref|) at rtol {rtol:.0e}. IDAS "
-  "references use rtol 1e-10 (rober, vdpol, akzo); FD is a central difference of `bdf` at "
-  "rtol 1e-12.\n")  # fmt: skip
+a(f"E_S = max |S - S_ref| / (rtol max|S_ref| + rtol |S_ref|) at rtol {rtol:.0e}: dimensionless, "
+  f"the error in multiples of the tolerance (E_S = {max(v[1] for v in sens.values()):.0f} at rtol "
+  f"{rtol:.0e} is an error of about {max(v[1] for v in sens.values()) * rtol:.0e} of the largest "
+  "sensitivity). IDAS references use rtol 1e-10 (rober, vdpol, akzo); FD is a central difference of `bdf` at "
+  "rtol 1e-12 (same discretization, so IDAS is the independent reference). The section 7 "
+  "trend uses IDAS at rtol 1e-12, hence slightly different values.\n")  # fmt: skip
 md += table(
     ["problem", "parameters", "E_S vs FD", "E_S vs IDAS"],
     [("rober (tf=40)", 3, f2(sens["rober"][0]), f2(sens["rober"][1])),
@@ -413,8 +418,8 @@ md += table(
         ("akzo with y6(0) = 0, repaired by `consistent_init`",
          (f"y6 = {y6_init:.7f} (consistent value {y6_true:.7f}), E = {E_bad:.2f} at rtol 1e-6, "
           f"success {bool(ra.success)}")),
-        ("NaN-producing steps, y' = -2 sqrt(y) (closed form y(0.9) = 0.01)",
-         (f"success {bool(rs.success)}, relative error {sqrt_rel:.1e}, "
+        ("NaN-producing steps, y' = -2 sqrt(y) to tf = 1 (closed form y(1) = 0), rtol 1e-6",
+         (f"success {bool(rs.success)}, |y(1)| = {sqrt_abs:.1e}, "
           f"{int(rs.n_rejected)} rejected or halved steps"
           + ("; the step sequence never reached y < 0 here, see the akzo row and the Newton row"
              if int(rs.n_rejected) == 0 else ""))),
@@ -457,7 +462,8 @@ a("- IDAS needed externally supplied consistent initial derivatives on `rober_da
 a("- SciPy BDF fails on akzo in "
   f"{fails['scipy_BDF'][0]} of {fails['scipy_BDF'][1]} sweep runs (NaN Jacobian from "
   "sqrt(y2) < 0); eoflow rejects such steps. Timings are one machine, one run of the script, "
-  "and include no parallelism.")  # fmt: skip
+  "and include no parallelism. SciPy gets jitted JAX callbacks converted with `np.asarray` per "
+  "call, so the SciPy ratio includes per-call dispatch overhead, not only the algorithm.")  # fmt: skip
 a("- `consistent_init` recompiles `newton` on each call; fine for one-off initialization.\n")
 
 a("## 8 Conclusion\n")
@@ -465,8 +471,8 @@ a(f"The integrator solves all five Bari problems at rtol 1e-6 and 1e-8 with maxi
   f"{max(b['eoflow'][0] for b in bari.values()):.1f} and step counts close to SciPy BDF and "
   "IDAS, handles index-1 DAEs, NaN steps and failure without exceptions, and differentiates "
   f"through the solve (E_S at most {max(v[1] for v in sens.values()):.0f} against IDAS). "
-  f"Warm time at rtol 1e-8 is within {max(r[2] / r[3] for r in rows_perf):.1f}x of IDAS and "
-  f"{min(r[4] / r[2] for r in rows_perf):.0f}x or more faster than SciPy BDF. "
+  f"Warm time at rtol 1e-8 is within {math.ceil(10 * max(r[2] / r[3] for r in rows_perf)) / 10}x of IDAS and "
+  f"{math.floor(min(r[4] / r[2] for r in rows_perf))}x or more faster than SciPy BDF. "
   "The error is controlled per step, sensitivities are not error-controlled, and the "
   "dense linear algebra limits problem size.")  # fmt: skip
 

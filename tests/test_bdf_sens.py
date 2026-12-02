@@ -120,7 +120,7 @@ def test_rober_vs_fd_and_idas():
     _, S_i = idas_sens(ca_rober, np.asarray(pb.y0), p0, tf, 1e-10, 1e-14)
     E_i = E_S(S, S_i, rtol)
     print(f"rober: E_S vs FD = {E_fd:.2f}, vs IDAS = {E_i:.2f}")
-    assert np.all(np.isfinite(S)) and E_fd <= 100 and E_i <= 100
+    assert np.all(np.isfinite(S)) and E_fd <= 10 and E_i <= 10
 
 
 def test_akzo_dae_sensitivities():
@@ -178,3 +178,33 @@ def test_no_nan_and_compile_once():
     assert sens._cache_size() == 1
     assert np.all(np.isfinite(np.asarray(sens(y0b))))
     print(f"hires: jacfwd {t_s * 1e3:.1f} ms, primal {t_p * 1e3:.1f} ms, ratio {t_s / t_p:.1f}")
+
+
+def test_hires_y0_sensitivity_vs_fd():
+    pb = PROBLEMS["hires"]
+    rtol = 1e-8
+
+    def y(y0, rtol):
+        return bdf(pb.rhs, pb.t0, y0, pb.tf, pb.p, rtol=rtol, atol=rtol * 1e-2).y
+
+    S = np.asarray(jax.jacfwd(lambda y0: y(y0, rtol))(pb.y0))
+    # Central-difference error falls like eps^2 here (strong curvature near y0): 3e-6 relative at
+    # eps = 1e-6, 3e-8 at 1e-7, measured against jacfwd at rtol 1e-12.
+    eps = 1e-7
+    S_fd = np.stack(
+        [
+            (y(pb.y0.at[i].add(eps), 1e-13) - y(pb.y0.at[i].add(-eps), 1e-13)) / (2 * eps)
+            for i in range(8)
+        ],
+        1,
+    )
+    E = E_S(S, S_fd, rtol)
+    print(f"hires: E_S of dy/dy0 vs FD = {E:.2f}")
+    assert E <= 100
+
+
+def test_primal_unchanged_under_jvp():
+    pb = PROBLEMS["rober"]
+    f = lambda p: bdf(pb.rhs, pb.t0, pb.y0, 40.0, p, rtol=1e-6, atol=1e-10).y
+    y_jvp, _ = jax.jvp(f, (pb.p,), (jnp.ones_like(pb.p),))
+    assert np.array_equal(np.asarray(f(pb.p)), np.asarray(y_jvp))
