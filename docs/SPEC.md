@@ -85,3 +85,16 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 - One phase: `x = y = z`; `β = 1` if the stable root is the vapour root of three real roots, or with one root if `T > Σ z_i Tc_i`; else `β = 0`.
 - Checks: against `thermo` `FlashVL` (PR, same constants, tolerances tightened) on a C1–C4 grid (200–400 K, 1–50 bar), a water–gas knock-out grid (280–380 K, 1–30 bar) and ±0.01 K, ±0.5 K around thermo's bubble and dew temperatures: phase count equal, β, x, y within 1e-6 (measured 4e-8; thermo's own fugacity residual is ~1e-8). Independent: fugacity equality to 1e-10 and material balance to 1e-14 at every two-phase point; Rachford-Rice vs `brentq` to 1e-12; `jacfwd` vs central differences.
 
+### 3.4 Enthalpy
+
+- Ideal gas: `cp_ig(T) = R Σ_k a_k T^k` (§ 3.1 coefficients); `h_ig(T) = Hf + R Σ_k a_k (T^{k+1} − T0^{k+1})/(k+1)`, `T0 = 298.15 K`, so `h_ig(T0) = Hf` (elements reference, § 3.1). Ideal-gas H does not depend on P.
+- Phase: `pr_h(T, P, x, comps, kij=None, phase="vapor") = Σ x_i h_ig,i(T) + H_dep`, `H_dep = RT(Z − 1) + (T da/dT − a)/(2√2 b) ln[(Z + (1+√2)B)/(Z + (1−√2)B)]`; `da/dT` by forward-mode autodiff of `a(T) = xᵀ a_ij(T) x`; root choice as § 3.2.
+- Checks: cp and its integral equal `thermo`'s polynomial `HeatCapacityGas` (1e-12) and `quad` (1e-10); `H_dep` and `H` against `thermo` `PRMIX` and `CEOSGas`/`CEOSLiquid` `H_reactive()` to 1e-8 relative (measured 5e-14), both roots, with kij; `H_dep = −RT² ∂g_res/∂T` by autodiff of § 3.2 (1e-9); gradients vs central differences.
+
+### 3.5 Saturation points and PH flash
+
+- `bubble_T(P, z)`, `dew_T(P, z)`, `bubble_P(T, z)`, `dew_P(T, z)` → `Saturation(value, w, converged)`, `w` the incipient phase. Unknowns `u = (ln K, ln s)`; bubble: `y = zK`, residual `[ln K + ln φ_V(y) − ln φ_L(z), Σ zK − 1]`; dew: `x = z/K`, `[ln K + ln φ_V(z) − ln φ_L(x), Σ z/K − 1]`. Start: Wilson K with `s` from the Wilson sum (closed form in P, bisection in ln T on 20–3000 K). Newton (§ 2.2) then one implicit-function step (§ 3.3). `converged` is false at the trivial solution (`max |ln K| < 1e-4`).
+- `flash_h(T, P, z, r) = β pr_h(y, vapor) + (1 − β) pr_h(x, liquid)` for two phases, `pr_h(z, stable)` for one.
+- `flash_ph(P, H, z, comps, kij=None, T_lo=150, T_hi=1000) -> (T, FlashResult, converged)`: Newton on `flash_h(T) = H` with `dH/dT` from forward-mode autodiff through `flash_pt`, safeguarded by bisection in `[T_lo, T_hi]`; then one implicit-function step, so `T` has derivatives in P, H, z.
+- Checks: saturation T and P against `thermo` `FlashVL` (VF = 0, 1) within 1e-6 relative (measured 1e-11), incipient-phase fugacity equality 1e-10, and `flash_pt` changes phase count 0.01 K (or 10 Pa) either side. PH round trip to 1e-8 K (measured 3e-13) in one- and two-phase regions and 0.05 K from both phase boundaries; thermo's enthalpy at a PT flash returns thermo's T within 1e-5 K (measured 5e-7, limited by thermo's flash); adiabatic mixing closes energy to 1e-8 (measured 2e-16); derivatives of `bubble_T` and of `flash_ph`'s T vs central differences.
+

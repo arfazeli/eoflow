@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from eoflow.newton import newton
-from eoflow.thermo import pr_lnphi
+from eoflow.thermo import pr_h, pr_lnphi
 
 _sg = lax.stop_gradient
 TM_TOL = 1e-9  # tangent-plane distance below -TM_TOL means unstable
@@ -95,6 +95,15 @@ def _residual(u, T, P, z, comps, kij):
     return jnp.concatenate([u[:-1] + lv - ll, jnp.sum(y - x)[None]])
 
 
+def _solve(F, u0, args):
+    """eoflow.newton, then one implicit-function step from the frozen solution, so the value is
+    the root and the tangent is -J^-1 dF/dtheta (§ 3.3)."""
+    u, info = newton(F, _sg(u0), _sg(args), rtol=1e-13, atol=1e-13)
+    u = _sg(u)
+    J = _sg(jax.jacfwd(F)(u, *args))
+    return u - jnp.linalg.solve(J, F(u, *args)), info
+
+
 def _two_phase(T, P, z, K0, comps, kij):
     def ss_body(s):
         lnK, _, k = s
@@ -108,12 +117,7 @@ def _two_phase(T, P, z, K0, comps, kij):
         lambda s: (s[1] > 1e-4) & (s[2] < 20), ss_body, (jnp.log(K0), jnp.inf, 0)
     )
     u0 = jnp.concatenate([lnK, rachford_rice(z, jnp.exp(lnK))[None]])
-    args = (T, P, z, comps, kij)
-    u, info = newton(_residual, _sg(u0), _sg(args), rtol=1e-13, atol=1e-13)
-    # Implicit-function step: value u, tangent -J^-1 dF/dtheta (§ 3.3).
-    u = _sg(u)
-    J = _sg(jax.jacfwd(_residual)(u, *args))
-    u = u - jnp.linalg.solve(J, _residual(u, *args))
+    u, info = _solve(_residual, u0, (T, P, z, comps, kij))
     x, y, beta = _split(u, z)
     ok = info.converged & (beta > 0.0) & (beta < 1.0) & jnp.all(jnp.isfinite(u))
     return beta, x, y, ok, info.converged
@@ -149,3 +153,134 @@ def flash_pt(T, P, z, comps, kij=None):
         two,
         jnp.where(unstable, conv2, True),
     )
+
+
+# --- Saturation points and PH flash (§ 3.5) ---------------------------------------------------
+
+
+class Saturation(NamedTuple):
+    value: jax.Array  # T [K] or P [Pa]
+    w: jax.Array  # incipient-phase mole fractions (vapour at a bubble point, liquid at a dew point)
+    converged: jax.Array
+
+
+def _sat_residual(kind, unknown):
+    """Residual in u = (ln K, ln s) for kind in {bubble, dew}, s = the unknown T or P."""
+
+    def F(u, fixed, z, comps, kij):
+        K, s = jnp.exp(u[:-1]), jnp.exp(u[-1])
+        T, P = (s, fixed) if unknown == "T" else (fixed, s)
+        if kind == "bubble":
+            y = z * K
+            lv = pr_lnphi(T, P, y / jnp.sum(y), comps, kij, phase="vapor")[0]
+            ll = pr_lnphi(T, P, z, comps, kij, phase="liquid")[0]
+            closure = jnp.sum(y) - 1.0
+        else:
+            x = z / K
+            lv = pr_lnphi(T, P, z, comps, kij, phase="vapor")[0]
+            ll = pr_lnphi(T, P, x / jnp.sum(x), comps, kij, phase="liquid")[0]
+            closure = jnp.sum(x) - 1.0
+        return jnp.concatenate([u[:-1] + lv - ll, closure[None]])
+
+    return F
+
+
+# Built once so eoflow.newton (static F) compiles once per kind.
+_SAT = {(k, s): _sat_residual(k, s) for k in ("bubble", "dew") for s in ("T", "P")}
+
+
+def _wilson_start(kind, unknown, fixed, z, comps):
+    """Wilson K and s with sum z K = 1 (bubble) or sum z / K = 1 (dew)."""
+    if unknown == "P":  # Wilson K is proportional to 1/P: closed form
+        Kp = wilson_K(fixed, 1.0, comps)  # K at P = 1 Pa
+        P = jnp.sum(z * Kp) if kind == "bubble" else 1.0 / jnp.sum(z / Kp)
+        return wilson_K(fixed, P, comps), P
+
+    def excess(lnT):  # increases with T for both kinds
+        K = wilson_K(jnp.exp(lnT), fixed, comps)
+        return jnp.log(jnp.sum(z * K)) if kind == "bubble" else -jnp.log(jnp.sum(z / K))
+
+    def body(_, b):
+        lo, hi = b
+        mid = 0.5 * (lo + hi)
+        up = excess(mid) > 0
+        return jnp.where(up, lo, mid), jnp.where(up, mid, hi)
+
+    lo, hi = jax.lax.fori_loop(0, 80, body, (jnp.log(20.0), jnp.log(3000.0)))
+    T = jnp.exp(0.5 * (lo + hi))
+    return wilson_K(T, fixed, comps), T
+
+
+def _saturation(kind, unknown, fixed, z, comps, kij):
+    K0, s0 = _wilson_start(kind, unknown, fixed, z, comps)
+    F = _SAT[(kind, unknown)]
+    u, info = _solve(F, jnp.concatenate([jnp.log(K0), jnp.log(s0)[None]]), (fixed, z, comps, kij))
+    K = jnp.exp(u[:-1])
+    w = z * K if kind == "bubble" else z / K
+    trivial = jnp.max(jnp.abs(u[:-1])) < 1e-4
+    return Saturation(jnp.exp(u[-1]), w, info.converged & ~trivial)
+
+
+@jax.jit
+def bubble_T(P, z, comps, kij=None):
+    """Bubble temperature at P [Pa] (§ 3.5)."""
+    return _saturation("bubble", "T", P, z, comps, kij)
+
+
+@jax.jit
+def dew_T(P, z, comps, kij=None):
+    """Dew temperature at P [Pa] (§ 3.5)."""
+    return _saturation("dew", "T", P, z, comps, kij)
+
+
+@jax.jit
+def bubble_P(T, z, comps, kij=None):
+    """Bubble pressure at T [K] (§ 3.5)."""
+    return _saturation("bubble", "P", T, z, comps, kij)
+
+
+@jax.jit
+def dew_P(T, z, comps, kij=None):
+    """Dew pressure at T [K] (§ 3.5)."""
+    return _saturation("dew", "P", T, z, comps, kij)
+
+
+def flash_h(T, P, z, r, comps, kij=None):
+    """Molar enthalpy [J/mol] of feed z at a flash result r (§ 3.5)."""
+    hv = pr_h(T, P, r.y, comps, kij, phase="vapor")
+    hl = pr_h(T, P, r.x, comps, kij, phase="liquid")
+    h1 = pr_h(T, P, z, comps, kij, phase="stable")
+    return jnp.where(r.two_phase, r.beta * hv + (1.0 - r.beta) * hl, h1)
+
+
+@jax.jit
+def flash_ph(P, H, z, comps, kij=None, T_lo=150.0, T_hi=1000.0):
+    """Flash at P [Pa] and molar enthalpy H [J/mol]: returns (T, FlashResult, converged).
+
+    Newton on T with dH/dT from forward-mode autodiff through flash_pt, safeguarded by bisection
+    in [T_lo, T_hi]; H is increasing in T (§ 3.5).
+    """
+
+    def h(T):
+        return flash_h(T, P, z, flash_pt(T, P, z, comps, kij), comps, kij)
+
+    def body(s):
+        T, lo, hi, _, k = s
+        f, df = jax.jvp(h, (T,), (jnp.ones_like(T),))
+        f = f - H
+        lo, hi = jnp.where(f < 0, T, lo), jnp.where(f < 0, hi, T)
+        Tn = T - f / df
+        Tn = jnp.where((Tn > lo) & (Tn < hi) & jnp.isfinite(Tn), Tn, 0.5 * (lo + hi))
+        return Tn, lo, hi, Tn - T, k + 1
+
+    def cond(s):
+        return (jnp.abs(s[3]) > 1e-11 * s[0]) & (s[4] < 100)
+
+    T_lo, T_hi = jnp.asarray(T_lo, jnp.float64), jnp.asarray(T_hi, jnp.float64)
+    s0 = (0.5 * (T_lo + T_hi), T_lo, T_hi, jnp.inf, 0)
+    T = _sg(jax.lax.while_loop(cond, body, _sg(s0))[0])
+    f, df = jax.jvp(h, (T,), (jnp.ones_like(T),))
+    T = T - (h(T) - H) / _sg(df)  # implicit-function step: tangent -(dh/dtheta)/(dh/dT)
+    r = flash_pt(T, P, z, comps, kij)
+    converged = r.converged & (jnp.abs(f - H) <= 1e-9 * (jnp.abs(H) + 1e3))
+    return T, r, converged

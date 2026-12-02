@@ -9,7 +9,7 @@ from eoflow.bdf import BDFResult, bdf
 from eoflow.components import Components, components
 from eoflow.flash import FlashResult, flash_pt
 from eoflow.newton import NewtonInfo, consistent_init, newton
-from eoflow.thermo import pr_ab, pr_lnphi
+from eoflow.thermo import cp_ig, h_ig, pr_ab, pr_h, pr_lnphi
 
 __all__ = [
     "BDFResult",
@@ -19,8 +19,11 @@ __all__ = [
     "bdf",
     "components",
     "consistent_init",
+    "cp_ig",
     "flash_pt",
+    "h_ig",
     "newton",
     "pr_ab",
+    "pr_h",
     "pr_lnphi",
 ]

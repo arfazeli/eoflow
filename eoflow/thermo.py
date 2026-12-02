@@ -66,13 +66,8 @@ def _state(Z, A, B, x, aij, b_i):
     return lnphi, g_res
 
 
-@partial(jax.jit, static_argnames="phase")
-def pr_lnphi(T, P, x, comps, kij=None, phase="vapor"):
-    """Fugacity coefficients ln phi_i (n,) and Z of mole fractions x at T [K], P [Pa].
-
-    phase: "liquid" (smallest root > B), "vapor" (largest root), or "stable" (the root with the
-    lower residual Gibbs energy). With one real root all three give the same result.
-    """
+def _phase_state(T, P, x, comps, kij, phase):
+    """(Z, A, B, a_ij, b_i) for the chosen root (§ 3.2)."""
     aij, b_i = pr_ab(T, comps, kij)
     RT = R * T
     A = (x @ aij @ x) * P / RT**2
@@ -84,9 +79,46 @@ def pr_lnphi(T, P, x, comps, kij=None, phase="vapor"):
         Z = _ift(z_v, A, B)
     elif phase == "stable":
         Zl, Zv = _ift(z_l, A, B), _ift(z_v, A, B)
-        (ll, gl), (lv, gv) = _state(Zl, A, B, x, aij, b_i), _state(Zv, A, B, x, aij, b_i)
-        liq = gl < gv
-        return jnp.where(liq, ll, lv), jnp.where(liq, Zl, Zv)
+        gl = _state(Zl, A, B, x, aij, b_i)[1]
+        gv = _state(Zv, A, B, x, aij, b_i)[1]
+        Z = jnp.where(gl < gv, Zl, Zv)
     else:
         raise ValueError(f"phase must be 'liquid', 'vapor' or 'stable', not {phase!r}")
+    return Z, A, B, aij, b_i
+
+
+@partial(jax.jit, static_argnames="phase")
+def pr_lnphi(T, P, x, comps, kij=None, phase="vapor"):
+    """Fugacity coefficients ln phi_i (n,) and Z of mole fractions x at T [K], P [Pa].
+
+    phase: "liquid" (smallest root > B), "vapor" (largest root), or "stable" (the root with the
+    lower residual Gibbs energy). With one real root all three give the same result.
+    """
+    Z, A, B, aij, b_i = _phase_state(T, P, x, comps, kij, phase)
     return _state(Z, A, B, x, aij, b_i)[0], Z
+
+
+T0 = 298.15  # K, enthalpy reference temperature (§ 3.1)
+_K = jnp.arange(5)
+
+
+def cp_ig(T, comps):
+    """Ideal-gas heat capacities (n,) [J/(mol K)], Poling polynomial (§ 3.4)."""
+    return R * comps.cp @ (T**_K)
+
+
+def h_ig(T, comps):
+    """Ideal-gas enthalpies (n,) [J/mol] on the elements reference: Hf + integral of cp_ig."""
+    return comps.Hf + R * comps.cp @ ((T ** (_K + 1) - T0 ** (_K + 1)) / (_K + 1))
+
+
+@partial(jax.jit, static_argnames="phase")
+def pr_h(T, P, x, comps, kij=None, phase="vapor"):
+    """Molar enthalpy [J/mol] of a phase: sum x_i h_ig,i(T) + PR departure (§ 3.4)."""
+    T = jnp.asarray(T, dtype=jnp.float64)
+    Z, _, B, _, b_i = _phase_state(T, P, x, comps, kij, phase)
+    a, dadT = jax.jvp(lambda t: x @ pr_ab(t, comps, kij)[0] @ x, (T,), (jnp.ones_like(T),))
+    b = x @ b_i
+    L = jnp.log((Z + (1.0 + _SQ2) * B) / (Z + (1.0 - _SQ2) * B))
+    h_dep = R * T * (Z - 1.0) + (T * dadT - a) / (2.0 * _SQ2 * b) * L
+    return x @ h_ig(T, comps) + h_dep
