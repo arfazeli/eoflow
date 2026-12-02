@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from eoflow.newton import newton
-from eoflow.thermo import pr_h, pr_lnphi
+from eoflow.thermo import R, pr_ab, pr_distinct_roots, pr_h, pr_lnphi
 
 _sg = lax.stop_gradient
 TM_TOL = 1e-9  # tangent-plane distance below -TM_TOL means unstable
@@ -29,11 +29,13 @@ def wilson_K(T, P, comps):
 def rachford_rice(z, K, tol=1e-15, max_iter=200):
     """beta with sum z_i (K_i - 1) / (1 + beta (K_i - 1)) = 0 on the negative-flash interval.
 
-    Newton safeguarded by bisection. Needs max K > 1 > min K; otherwise the bound on the open
-    side is +-1e6 and the result is a large |beta| (one phase).
+    Newton safeguarded by bisection. Components with z_i = 0 do not enter the bounds. Needs
+    max K > 1 > min K; otherwise the bound on the open side is +-1e6 and the result is beta > 1
+    (all K > 1) or beta < 0 (all K < 1), i.e. one phase (§ 3.3).
     """
     km1 = K - 1.0
-    kmax, kmin = jnp.max(K), jnp.min(K)
+    pos = z > 0
+    kmax, kmin = jnp.max(jnp.where(pos, K, -jnp.inf)), jnp.min(jnp.where(pos, K, jnp.inf))
     lo = jnp.where(kmax > 1.0, 1.0 / (1.0 - kmax), -1e6)
     hi = jnp.where(kmin < 1.0, 1.0 / (1.0 - kmin), 1e6)
 
@@ -63,10 +65,12 @@ def _trial(T, P, z, d, W0, comps, kij, max_iter=1000):
     def lnphi(w):
         return pr_lnphi(T, P, w, comps, kij, phase="stable")[0]
 
+    pos = z > 0  # absent components stay absent: ln W = -inf, W = 0
+
     def body(s):
         lnW, _, k = s
-        new = d - lnphi(jnp.exp(lnW) / jnp.sum(jnp.exp(lnW)))
-        return new, jnp.max(jnp.abs(new - lnW)), k + 1
+        new = jnp.where(pos, d - lnphi(jnp.exp(lnW) / jnp.sum(jnp.exp(lnW))), -jnp.inf)
+        return new, jnp.max(jnp.where(pos, jnp.abs(new - lnW), 0.0)), k + 1
 
     def cond(s):
         lnW, change, k = s
@@ -74,10 +78,11 @@ def _trial(T, P, z, d, W0, comps, kij, max_iter=1000):
         trivial = jnp.max(jnp.abs(w - z)) < 1e-6
         return (change > 1e-12) & (k < max_iter) & ~trivial
 
-    lnW, _, _ = lax.while_loop(cond, body, (jnp.log(W0), jnp.inf, 0))
+    lnW0 = jnp.where(pos, jnp.log(jnp.where(pos, W0, 1.0)), -jnp.inf)
+    lnW, _, _ = lax.while_loop(cond, body, (lnW0, jnp.inf, 0))
     W = jnp.exp(lnW)
     w = W / jnp.sum(W)
-    tm = 1.0 + jnp.sum(W * (lnW + lnphi(w) - d - 1.0))
+    tm = 1.0 + jnp.sum(jnp.where(pos, W * (lnW + lnphi(w) - d - 1.0), 0.0))
     return tm, w, jnp.max(jnp.abs(w - z)) < 1e-6
 
 
@@ -113,8 +118,10 @@ def _two_phase(T, P, z, K0, comps, kij):
         new = ll - lv
         return new, jnp.max(jnp.abs(new - lnK)), k + 1
 
+    # Long SS before Newton: near the critical point SS is slow but robust, Newton from a
+    # rough K is not (at 85 bar 0.05-3 K inside the dew curve: 17/20 -> 4/20 failures vs 1e-4/20).
     lnK, _, _ = lax.while_loop(
-        lambda s: (s[1] > 1e-4) & (s[2] < 20), ss_body, (jnp.log(K0), jnp.inf, 0)
+        lambda s: (s[1] > 1e-8) & (s[2] < 500), ss_body, (jnp.log(K0), jnp.inf, 0)
     )
     u0 = jnp.concatenate([lnK, rachford_rice(z, jnp.exp(lnK))[None]])
     u, info = _solve(_residual, u0, (T, P, z, comps, kij))
@@ -123,35 +130,62 @@ def _two_phase(T, P, z, K0, comps, kij):
     return beta, x, y, ok, info.converged
 
 
+def _pip(T, P, z, comps, kij):
+    """Phase identification parameter of Venkatarathnam & Oellrich (2011) at the stable root:
+    v (P_Tv / P_T - P_vv / P_v); > 1 liquid-like, <= 1 vapour-like (§ 3.3)."""
+    Zs = pr_lnphi(T, P, z, comps, kij, phase="stable")[1]
+    b = z @ pr_ab(T, comps, kij)[1]
+
+    def Pr(T, v):
+        a = z @ pr_ab(T, comps, kij)[0] @ z
+        return R * T / (v - b) - a / (v**2 + 2.0 * b * v - b**2)
+
+    v = _sg(Zs * R * T / P)
+    P_T = jax.grad(Pr, 0)(T, v)
+    P_v = jax.grad(Pr, 1)(T, v)
+    P_Tv = jax.grad(jax.grad(Pr, 0), 1)(T, v)
+    P_vv = jax.grad(jax.grad(Pr, 1), 1)(T, v)
+    return _sg(v * (P_Tv / P_T - P_vv / P_v))
+
+
 @jax.jit
 def flash_pt(T, P, z, comps, kij=None):
-    """Isothermal flash of feed z (all z_i > 0) at T [K], P [Pa]. Returns FlashResult."""
-    lnphi_z, Zs = pr_lnphi(T, P, z, comps, kij, phase="stable")
-    d = jnp.log(z) + lnphi_z
+    """Isothermal flash of feed z (z_i >= 0, sum 1) at T [K], P [Pa]. Returns FlashResult.
+
+    Components with z_i = 0 stay absent from both phases.
+    """
+    pos = z > 0
+    zs = jnp.where(pos, z, 1.0)  # safe divisor and log argument
+    lnphi_z, _ = pr_lnphi(T, P, z, comps, kij, phase="stable")
+    d = jnp.where(pos, jnp.log(zs) + lnphi_z, -jnp.inf)
     K = wilson_K(T, P, comps)
     tm_v, w_v, triv_v = _trial(T, P, z, d, z * K, comps, kij)
     tm_l, w_l, triv_l = _trial(T, P, z, d, z / K, comps, kij)
     tm_v = jnp.where(triv_v, 0.0, tm_v)
     tm_l = jnp.where(triv_l, 0.0, tm_l)
+    finite = jnp.isfinite(tm_v) & jnp.isfinite(tm_l)
     unstable = jnp.minimum(tm_v, tm_l) < -TM_TOL
-    K0 = jnp.where(tm_v < tm_l, w_v / z, z / w_l)
+    K0 = jnp.where(pos, jnp.where(tm_v < tm_l, w_v / zs, zs / jnp.where(pos, w_l, 1.0)), 1.0)
 
     beta2, x2, y2, two, conv2 = lax.cond(
         unstable,
         lambda: _two_phase(T, P, z, K0, comps, kij),
         lambda: (jnp.asarray(0.0), z, z, jnp.array(False), jnp.array(True)),
     )
-    # One phase: vapour if the stable root is the vapour root of three, else by T > sum z Tc.
-    _, Zl = pr_lnphi(T, P, z, comps, kij, phase="liquid")
-    _, Zv = pr_lnphi(T, P, z, comps, kij, phase="vapor")
-    vap = jnp.where(Zv > Zl, Zs == Zv, T > z @ comps.Tc)
+    # One phase: vapour if the cubic has distinct roots and the vapour root has the lower
+    # residual Gibbs energy; with one real root, vapour if the phase identification parameter
+    # is <= 1 (§ 3.3).
+    gl = z @ pr_lnphi(T, P, z, comps, kij, phase="liquid")[0]
+    gv = z @ pr_lnphi(T, P, z, comps, kij, phase="vapor")[0]
+    distinct = pr_distinct_roots(T, P, z, comps, kij)
+    vap = jnp.where(distinct, gv <= gl, _pip(T, P, z, comps, kij) <= 1.0)
     beta1 = jnp.where(vap, 1.0, 0.0)
     return FlashResult(
         jnp.where(two, beta2, beta1),
         jnp.where(two, x2, z),
         jnp.where(two, y2, z),
         two,
-        jnp.where(unstable, conv2, True),
+        jnp.where(unstable, conv2, finite),
     )
 
 
@@ -211,8 +245,12 @@ def _wilson_start(kind, unknown, fixed, z, comps):
     return wilson_K(T, fixed, comps), T
 
 
-def _saturation(kind, unknown, fixed, z, comps, kij):
-    K0, s0 = _wilson_start(kind, unknown, fixed, z, comps)
+def _saturation(kind, unknown, fixed, z, comps, kij, guess):
+    if guess is None:
+        K0, s0 = _wilson_start(kind, unknown, fixed, z, comps)
+    else:  # continuation from a nearby saturation point
+        K0 = guess.w / z if kind == "bubble" else z / guess.w
+        s0 = guess.value
     F = _SAT[(kind, unknown)]
     u, info = _solve(F, jnp.concatenate([jnp.log(K0), jnp.log(s0)[None]]), (fixed, z, comps, kij))
     K = jnp.exp(u[:-1])
@@ -222,27 +260,27 @@ def _saturation(kind, unknown, fixed, z, comps, kij):
 
 
 @jax.jit
-def bubble_T(P, z, comps, kij=None):
-    """Bubble temperature at P [Pa] (§ 3.5)."""
-    return _saturation("bubble", "T", P, z, comps, kij)
+def bubble_T(P, z, comps, kij=None, guess=None):
+    """Bubble temperature at P [Pa] (§ 3.5). `guess`: a nearby Saturation result to start from."""
+    return _saturation("bubble", "T", P, z, comps, kij, guess)
 
 
 @jax.jit
-def dew_T(P, z, comps, kij=None):
-    """Dew temperature at P [Pa] (§ 3.5)."""
-    return _saturation("dew", "T", P, z, comps, kij)
+def dew_T(P, z, comps, kij=None, guess=None):
+    """Dew temperature at P [Pa] (§ 3.5). `guess`: a nearby Saturation result to start from."""
+    return _saturation("dew", "T", P, z, comps, kij, guess)
 
 
 @jax.jit
-def bubble_P(T, z, comps, kij=None):
-    """Bubble pressure at T [K] (§ 3.5)."""
-    return _saturation("bubble", "P", T, z, comps, kij)
+def bubble_P(T, z, comps, kij=None, guess=None):
+    """Bubble pressure at T [K] (§ 3.5). `guess`: a nearby Saturation result to start from."""
+    return _saturation("bubble", "P", T, z, comps, kij, guess)
 
 
 @jax.jit
-def dew_P(T, z, comps, kij=None):
-    """Dew pressure at T [K] (§ 3.5)."""
-    return _saturation("dew", "P", T, z, comps, kij)
+def dew_P(T, z, comps, kij=None, guess=None):
+    """Dew pressure at T [K] (§ 3.5). `guess`: a nearby Saturation result to start from."""
+    return _saturation("dew", "P", T, z, comps, kij, guess)
 
 
 def flash_h(T, P, z, r, comps, kij=None):
@@ -280,7 +318,9 @@ def flash_ph(P, H, z, comps, kij=None, T_lo=150.0, T_hi=1000.0):
     s0 = (0.5 * (T_lo + T_hi), T_lo, T_hi, jnp.inf, 0)
     T = _sg(jax.lax.while_loop(cond, body, _sg(s0))[0])
     f, df = jax.jvp(h, (T,), (jnp.ones_like(T),))
-    T = T - (h(T) - H) / _sg(df)  # implicit-function step: tangent -(dh/dtheta)/(dh/dT)
+    found = jnp.abs(f - H) <= 1e-9 * (jnp.abs(H) + 1e3)
+    # Implicit-function step (tangent -(dh/dtheta)/(dh/dT)); skipped when H is out of range, so a
+    # failed call returns the bracket end it stopped at rather than an extrapolated T.
+    T = jnp.where(found, T - (h(T) - H) / _sg(df), T)
     r = flash_pt(T, P, z, comps, kij)
-    converged = r.converged & (jnp.abs(f - H) <= 1e-9 * (jnp.abs(H) + 1e3))
-    return T, r, converged
+    return T, r, r.converged & found

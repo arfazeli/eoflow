@@ -18,8 +18,8 @@ HC = components("CH4", "C2H6", "C3H8", "nC4H10")
 Z_HC = jnp.array([0.4, 0.2, 0.2, 0.2])
 KO = components("H2O", "CH4", "CO2", "H2")
 Z_KO = jnp.array([0.3, 0.5, 0.1, 0.1])
-# thermo's successive substitution stops with fugacity residuals up to ~1e-7 even with tightened
-# tolerances, so the comparison tolerance is set by thermo; eoflow's own equilibrium is checked
+# thermo's successive substitution stops with fugacity residuals up to ~2e-8 even with tightened
+# tolerances (~2e-7 at its defaults), so the comparison tolerance is set by thermo; eoflow's own equilibrium is checked
 # to 1e-10 separately.
 TOL_THERMO = 1e-6
 
@@ -68,6 +68,7 @@ def compare(fl, c, z, T, P):
     assert bool(r.converged), (T, P)
     assert int(ref.phase_count) == (2 if bool(r.two_phase) else 1), (T, P, ref.phase_count)
     if not bool(r.two_phase):
+        assert float(r.beta) == ref.VF, (T, P, float(r.beta), ref.VF)  # vapour/liquid label
         return 0.0, False
     check_equilibrium(r, T, P, z, c)
     dev = max(
@@ -140,3 +141,52 @@ def test_derivatives_vs_fd():
     )
     for got, fd in ((jT, fdT), (jP, fdP), (jz, fdz)):
         np.testing.assert_allclose(got, fd, rtol=1e-6, atol=1e-8 * float(jnp.max(jnp.abs(fd))))
+
+
+def test_one_phase_label_vs_thermo():
+    """Liquid/vapour label of one-phase results, incl. supercritical and single-root states."""
+    fl = thermo_flasher(HC)
+    n = 0
+    for T, P in itertools.product(np.linspace(150.0, 450.0, 16), [1e5, 5e5, 2e6, 5e6, 1e7]):
+        r = flash_pt(float(T), P, Z_HC, HC)
+        ref = fl.flash(T=float(T), P=P, zs=list(map(float, Z_HC)))
+        if not bool(r.two_phase) and ref.phase_count == 1:
+            assert float(r.beta) == ref.VF, (T, P)
+            n += 1
+    assert n >= 40
+
+
+def test_absent_component():
+    """z_i = 0 gives the flash of the reduced mixture, with zeros in x and y."""
+    z = jnp.array([0.5, 0.5, 0.0, 0.0])
+    r = flash_pt(200.0, 2e6, z, HC)
+    ref = flash_pt(200.0, 2e6, jnp.array([0.5, 0.5]), components("CH4", "C2H6"))
+    assert bool(r.two_phase) and bool(r.converged)
+    np.testing.assert_allclose(r.beta, ref.beta, rtol=1e-12)
+    np.testing.assert_allclose(r.x[:2], ref.x, rtol=1e-12)
+    np.testing.assert_allclose(r.y[:2], ref.y, rtol=1e-12)
+    assert np.all(np.asarray(r.x[2:]) == 0.0) and np.all(np.asarray(r.y[2:]) == 0.0)
+    one = flash_pt(400.0, 1e5, z, HC)
+    assert not bool(one.two_phase) and bool(one.converged) and float(one.beta) == 1.0
+
+
+def test_rachford_rice_no_straddle():
+    z = jnp.array([0.3, 0.7])
+    assert float(rachford_rice(z, jnp.array([2.0, 3.0]))) > 1.0  # all K > 1: superheated
+    assert float(rachford_rice(z, jnp.array([0.2, 0.5]))) < 0.0  # all K < 1: subcooled
+    # an absent component does not narrow the interval
+    b2 = rachford_rice(jnp.array([0.5, 0.5, 0.0]), jnp.array([2.0, 0.5, 50.0]))
+    np.testing.assert_allclose(
+        b2, rachford_rice(jnp.array([0.5, 0.5]), jnp.array([2.0, 0.5])), rtol=1e-14
+    )
+
+
+def test_kij_and_reverse_mode_derivatives():
+    T, P = 300.0, 2e6
+    k0 = jnp.zeros((4, 4))
+    e14 = jnp.zeros((4, 4)).at[0, 3].set(1.0).at[3, 0].set(1.0)
+    f = lambda t: flash_pt(T, P, Z_HC, HC, k0 + t * e14).beta
+    h = 1e-5
+    np.testing.assert_allclose(jax.grad(f)(0.0), (f(h) - f(-h)) / (2 * h), rtol=1e-6)
+    g = lambda T: flash_pt(T, P, Z_HC, HC).beta
+    np.testing.assert_allclose(jax.grad(g)(T), (g(T + 0.03) - g(T - 0.03)) / 0.06, rtol=1e-6)

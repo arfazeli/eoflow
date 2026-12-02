@@ -119,3 +119,39 @@ def test_derivatives_vs_fd():
         [(g(P, H, Z + hz * e[j]) - g(P, H, Z - hz * e[j])) / (2 * hz) for j in range(4)]
     )
     np.testing.assert_allclose(jz, fdz, rtol=1e-5, atol=1e-6)
+
+
+def test_continuation_near_critical(fl):
+    """From a Wilson start bubble_T fails at 80 bar; stepping from the previous point reaches it."""
+    assert not bool(bubble_T(8e6, Z, HC).converged)
+    g = None
+    for P in np.arange(1e6, 8.01e6, 1e6):
+        g = bubble_T(P, Z, HC, guess=g)
+        assert bool(g.converged), P
+    want = fl.flash(P=8e6, VF=0.0, zs=ZS).T
+    print(f"bubble T at 80 bar by continuation: {float(g.value):.6f} K, thermo {want:.6f} K")
+    assert abs(float(g.value) / want - 1) <= 1e-6
+
+
+def test_other_saturation_derivatives():
+    hP, hT = 1e2, 1e-3
+    for f, x0, h in (
+        (lambda P: dew_T(P, Z, HC).value, 2e6, hP),
+        (lambda T: bubble_P(T, Z, HC).value, 250.0, hT),
+        (lambda T: dew_P(T, Z, HC).value, 250.0, hT),
+    ):
+        np.testing.assert_allclose(jax.grad(f)(x0), (f(x0 + h) - f(x0 - h)) / (2 * h), rtol=1e-6)
+
+
+@pytest.mark.slow
+def test_ph_reverse_mode():
+    """jax.grad through flash_ph (compiles for ~8 s, hence slow) vs central FD."""
+    P = 2e6
+    H = flash_h(250.0, P, Z, flash_pt(250.0, P, Z, HC), HC)
+    g = lambda H: flash_ph(P, H, Z, HC)[0]
+    np.testing.assert_allclose(jax.grad(g)(H), (g(H + 1.0) - g(H - 1.0)) / 2.0, rtol=1e-6)
+
+
+def test_ph_out_of_range():
+    T, _, ok = flash_ph(2e6, -5e5, Z, HC)  # below h(T_lo)
+    assert not bool(ok) and 150.0 <= float(T) <= 1000.0

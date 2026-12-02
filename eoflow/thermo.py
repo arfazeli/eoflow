@@ -30,7 +30,9 @@ def _cubic(A, B):
 
 
 def _roots(A, B):
-    """(Z_liquid, Z_vapour), values only: smallest real root > B and largest real root."""
+    """(Z_liquid, Z_vapour, distinct), values only: smallest real root > B, largest real root, and
+    whether they differ. With three real roots at most one lies below B (f(B) = -2B^2 < 0), so the
+    smallest root > B is z_lo when z_lo > B and otherwise the largest root (§ 3.2)."""
     c2, c1, c0 = _cubic(A, B)
     f = lambda z: ((z + c2) * z + c1) * z + c0
     df = lambda z: (3.0 * z + 2.0 * c2) * z + c1
@@ -47,7 +49,8 @@ def _roots(A, B):
     for _ in range(3):  # Newton polish against cancellation in the closed form
         z_lo = z_lo - jnp.where(df(z_lo) != 0, f(z_lo) / df(z_lo), 0.0)
         z_hi = z_hi - jnp.where(df(z_hi) != 0, f(z_hi) / df(z_hi), 0.0)
-    return jnp.where(z_lo > B, z_lo, z_hi), z_hi
+    distinct = three & (z_lo > B)
+    return jnp.where(distinct, z_lo, z_hi), z_hi, distinct
 
 
 def _ift(z0, A, B):
@@ -72,7 +75,7 @@ def _phase_state(T, P, x, comps, kij, phase):
     RT = R * T
     A = (x @ aij @ x) * P / RT**2
     B = (x @ b_i) * P / RT
-    z_l, z_v = _roots(_sg(A), _sg(B))
+    z_l, z_v, _ = _roots(_sg(A), _sg(B))
     if phase == "liquid":
         Z = _ift(z_l, A, B)
     elif phase == "vapor":
@@ -96,6 +99,13 @@ def pr_lnphi(T, P, x, comps, kij=None, phase="vapor"):
     """
     Z, A, B, aij, b_i = _phase_state(T, P, x, comps, kij, phase)
     return _state(Z, A, B, x, aij, b_i)[0], Z
+
+
+def pr_distinct_roots(T, P, x, comps, kij=None):
+    """True if the cubic has distinct liquid and vapour roots (§ 3.2); no derivatives."""
+    aij, b_i = pr_ab(T, comps, kij)
+    RT = R * T
+    return _roots(_sg((x @ aij @ x) * P / RT**2), _sg((x @ b_i) * P / RT))[2]
 
 
 T0 = 298.15  # K, enthalpy reference temperature (§ 3.1)
