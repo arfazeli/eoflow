@@ -1,4 +1,4 @@
-"""eoflow: stiff ODE/DAE integrator with forward sensitivities in JAX."""
+"""eoflow: equation-oriented process simulation in JAX."""
 
 import jax
 
@@ -6,6 +6,21 @@ import jax
 jax.config.update("jax_enable_x64", True)
 
 from eoflow.bdf import BDFResult, bdf
+from eoflow.components import Components, components
+from eoflow.flash import FlashResult, flash_pt
 from eoflow.newton import NewtonInfo, consistent_init, newton
+from eoflow.thermo import pr_ab, pr_lnphi
 
-__all__ = ["BDFResult", "NewtonInfo", "bdf", "consistent_init", "newton"]
+__all__ = [
+    "BDFResult",
+    "Components",
+    "FlashResult",
+    "NewtonInfo",
+    "bdf",
+    "components",
+    "consistent_init",
+    "flash_pt",
+    "newton",
+    "pr_ab",
+    "pr_lnphi",
+]

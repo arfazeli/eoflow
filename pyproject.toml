@@ -14,7 +14,15 @@ requires-python = ">=3.12"
 dependencies = ["jax"]
 
 [dependency-groups]
-dev = ["pytest", "ruff", "numpy", "scipy", "matplotlib", "casadi"]
+dev = [
+    "pytest",
+    "ruff",
+    "numpy",
+    "scipy",
+    "matplotlib",
+    "casadi",
+    "thermo>=0.6.1",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["eoflow"]

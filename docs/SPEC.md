@@ -54,3 +54,34 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 - Primal results are bit-identical to the version without sensitivity support (stop_gradient is the identity on values).
 - Consistency for DAEs: `y0` is fixed by the caller; if `p` enters `g`, pass a consistent `z0(p)` to get the consistent initial sensitivity. The algebraic tangent satisfies the differentiated constraint `g_x S_x + g_z S_z + g_p = 0` to corrector tolerance.
 - Cost: one `jacfwd` integration carries `n_p` tangents through the same loop (no extra steps, factorizations or Jacobians).
+
+## 3 Thermodynamics
+
+### 3.1 Component data
+
+- Gas constant `R = 8.31446261815324 J/(mol K)` (CODATA 2018, exact: `N_A k_B`). Enthalpy reference: elements in their standard state at 298.15 K, so a pure ideal gas at 298.15 K has `H = Hf`.
+- `components(*names)` returns a frozen `Components` pytree (`names` static; arrays `M` kg/mol, `Tc` K, `Pc` Pa, `omega`, `Hf` J/mol, `cp` (n, 5), `atoms` (n, 4) counts of C, H, O, N) in the order given. Available: H2, CO2, CO, CH4, H2O, N2, C2H6, C3H8, nC4H10.
+- Sources: `M` from IUPAC atomic weights; `Tc`, `Pc`, `omega` from each fluid's reference equation of state (CoolProp tables); `Hf` (ideal gas, 298.15 K) from the Active Thermochemical Tables; ideal-gas `Cp/R = a0 + a1 T + a2 T² + a3 T³ + a4 T⁴` from Poling, Prausnitz & O'Connell, 5th ed., App. A § C, valid 50–1000 K (nC4H10 200–1000 K).
+- Checks: each value equals its cited table (relative 1e-12). Against independent compilations: Tc within 0.2 %, Pc within 0.6 %, ω within 0.01 (PSRK table); Hf within 0.5 kJ/mol (NIST WebBook); Cp within 2 % of the TRC ideal-gas correlation over 298.15–1000 K (measured 1.7 %, CO2 near 900 K).
+
+### 3.2 Peng-Robinson
+
+- Peng & Robinson (1976): `a_i(T) = Ωa R² Tc² / Pc · [1 + κ_i(1 − √(T/Tc))]²`, `κ = 0.37464 + 1.54226 ω − 0.26992 ω²`, `b_i = Ωb R Tc / Pc`, with `Ωa = 0.4572355289213822`, `Ωb = 0.07779607390388846` (the critical conditions `∂P/∂v = ∂²P/∂v² = 0` at `Tc`, `Pc`; tested).
+- Mixing: `a_ij = (1 − k_ij) √a_i √a_j`, `a = Σ x_i x_j a_ij`, `b = Σ x_i b_i`; `kij` symmetric `(n, n)`, zero diagonal, default zeros. `A = aP/(RT)²`, `B = bP/(RT)`.
+- Cubic `Z³ − (1 − B)Z² + (A − 3B² − 2B)Z − (AB − B² − B³) = 0`. Real roots in closed form (trigonometric for three, Cardano for one), then three Newton steps on values. Liquid root: smallest real root `> B`; vapour root: largest real root; with one real root both are that root.
+- Derivatives through the root by the implicit function theorem: one Newton step from the stop-gradient root with `f'` frozen, so the tangent is `−f_θ / f_Z`. Infinite at the spinodal (`f_Z = 0`), finite elsewhere.
+- `ln φ_i = (b_i/b)(Z − 1) − ln(Z − B) − A/(2√2 B) (2 Σ_j x_j a_ij / a − b_i/b) ln[(Z + (1+√2)B)/(Z + (1−√2)B)]`; residual Gibbs energy `g_res = Σ x_i ln φ_i`.
+- `pr_lnphi(T, P, x, comps, kij=None, phase="vapor") -> (ln φ, Z)`, jitted, `phase` static: `"liquid"`, `"vapor"` or `"stable"` (the root with lower `g_res`).
+- Checks: Z and ln φ against `thermo` `PRMIX` with the same constants to 1e-8 relative (ln φ with a 1e-10 absolute floor; measured 5e-14) on Sabatier gas (300–900 K, 1–50 bar), a C1–C4 mixture and water-rich liquid, with and without `kij`, both roots where three exist; stable-root choice agrees with thermo. Independent of thermo: critical conditions to 1e-9, the second-virial limit at 10 Pa, `ln φ_i = ∂(n g_res)/∂n_i` by autodiff, `jacfwd` in T, P, x against central differences.
+
+### 3.3 PT flash
+
+- `flash_pt(T, P, z, comps, kij=None) -> FlashResult(beta, x, y, two_phase, converged)`, jitted, fixed shapes; vapour-liquid only; all `z_i > 0`.
+- Initial K: Wilson, `K_i = Pc_i/P exp(5.373(1 + ω_i)(1 − Tc_i/T))`.
+- Stability (Michelsen 1982): `d_i = ln z_i + ln φ_i(z)` (stable root); vapour-like `W = zK` and liquid-like `W = z/K` trials, successive substitution `ln W_i = d_i − ln φ_i(w)` with the lower-Gibbs root, `tm = 1 + Σ W_i(ln W_i + ln φ_i(w) − d_i − 1)`. Two phases if the more negative non-trivial `tm < −1e-9` (trivial: `max |w − z| < 1e-6`).
+- Two phases: K from that trial (`w/z` or `z/w`); successive substitution with Rachford-Rice until `max |Δ ln K| < 1e-4` (≤ 20 iterations), then damped Newton (§ 2.2) on `u = (ln K, β)` with residual `[ln K + ln φ_V(y) − ln φ_L(x), Σ(y − x)]`, `x = z/(1 + β(K − 1))`, `y = Kx`; liquid root for x, vapour root for y. A result with `β ∉ (0, 1)` is reported as one phase.
+- Rachford-Rice: Newton safeguarded by bisection on the negative-flash interval `(1/(1 − K_max), 1/(1 − K_min))`.
+- Derivatives: one implicit-function Newton step from the stop-gradient solution, so `jacfwd` of β, x, y in T, P, z is `−J⁻¹ ∂F/∂θ`.
+- One phase: `x = y = z`; `β = 1` if the stable root is the vapour root of three real roots, or with one root if `T > Σ z_i Tc_i`; else `β = 0`.
+- Checks: against `thermo` `FlashVL` (PR, same constants, tolerances tightened) on a C1–C4 grid (200–400 K, 1–50 bar), a water–gas knock-out grid (280–380 K, 1–30 bar) and ±0.01 K, ±0.5 K around thermo's bubble and dew temperatures: phase count equal, β, x, y within 1e-6 (measured 4e-8; thermo's own fugacity residual is ~1e-8). Independent: fugacity equality to 1e-10 and material balance to 1e-14 at every two-phase point; Rachford-Rice vs `brentq` to 1e-12; `jacfwd` vs central differences.
+
