@@ -1,68 +1,49 @@
 # eoflow
 
-Stiff ODE and index-1 DAE integrator in JAX. Jit-compiled, and differentiable with `jax.jacfwd` for parameter sensitivities.
+eoflow is a JAX package for equation-oriented process simulation. Connect mixers, reactors, separators and other unit operations with named streams, then solve their material and energy balances together. Recycle loops can also be solved sequentially with Wegstein acceleration.
 
-```
+[![Williams–Otto recycle flowsheet and product flow after a 10% increase in feed B](docs/williams-otto-step-poster.jpg)](docs/williams-otto-step.mp4)
+
+[Watch the 7-second demo](docs/williams-otto-step.mp4). After feed B increases, product flow spikes, dips, then settles at a higher rate.
+
+## Quick start
+
+```sh
 pip install git+https://github.com/arfazeli/eoflow
 ```
 
-## Example
+Mix two streams of the same fluid at constant molar heat capacity. The outlet starts from a temperature guess of 310 K.
 
 ```python
-import jax
 import jax.numpy as jnp
-from eoflow import bdf
+from eoflow import Stream, Unit, mixer, solve_steady
 
+streams = {
+    "cold": Stream(T=300.0, P=1e5, n=jnp.array([2.0])),  # mol/s
+    "hot":  Stream(T=360.0, P=1e5, n=jnp.array([1.0])),
+    "out":  Stream(T=310.0, P=1e5, n=jnp.array([3.0])),
+}
+units = [Unit("mix", mixer, ("cold", "hot"), ("out",))]
 
-def robertson(t, y, k):  # 2 differential rows, then 1 algebraic row (0 = g)
-    return jnp.array(
-        [
-            -k[0] * y[0] + k[2] * y[1] * y[2],
-            k[0] * y[0] - k[2] * y[1] * y[2] - k[1] * y[1] ** 2,
-            y[0] + y[1] + y[2] - 1.0,
-        ]
-    )
+def enthalpy_flow(s):
+    return 30.0 * s.F * s.T  # W, with Cp = 30 J/(mol K)
 
-
-y0, k = jnp.array([1.0, 0.0, 0.0]), jnp.array([0.04, 3e7, 1e4])
-sol = bdf(robertson, 0.0, y0, 40.0, k, n_diff=2, rtol=1e-8, atol=1e-12)
-dy_dk = jax.jacfwd(lambda k: bdf(robertson, 0.0, y0, 40.0, k, n_diff=2, rtol=1e-8, atol=1e-12).y)(k)
+solved, _, info = solve_steady(streams, units, [], enthalpy_flow)
+assert info.converged
+print(float(solved["out"].T))  # 320.0 K
 ```
 
-More in `examples/`.
+For nonideal mixtures, eoflow provides Peng–Robinson thermodynamics and flashes at fixed pressure and either temperature or enthalpy. For dynamics, its variable-order BDF integrator solves stiff ODEs and index-1 DAEs, including flowsheets with reactor holdup. It supports forward-mode parameter sensitivities. [Solver examples](examples/) · [Equations and limitations](docs/SPEC.md)
 
-## Features
+## Verification and development
 
-- Variable-step, variable-order BDF (orders 1–5) for stiff ODEs and semi-explicit index-1 DAEs.
-- Forward-mode sensitivities through the solver.
-- Damped Newton with Jacobian reuse, and consistent initialization of algebraic states.
-- One compiled `lax.while_loop`: changing tolerances, parameters or end time does not recompile.
+At the Williams–Otto reference operating point, eoflow gives **121.109% ROI** against the published **121.1%**. The feed-step trajectory is checked against an independent SciPy Radau solve, phase equilibrium against `thermo`, and the integrator against the Bari test set and SUNDIALS IDAS.
 
-Details in [docs/SPEC.md](docs/SPEC.md).
-
-## Verification
-
-Tested against the Bari stiff test set, SUNDIALS IDAS, SciPy, closed-form solutions and finite differences. At the same tolerance the error is within a factor of 2–3 of SciPy BDF's and within an order of magnitude of IDAS's. Run time is 1.5–2.8× IDAS's; SciPy's BDF, driven through jitted JAX callbacks, is 11–16× slower (one machine, varies between runs).
-
-![Accuracy against run time](docs/work_precision.png)
-
-## Limitations
-
-- Error is controlled per step, so the global error can exceed the tolerance.
-- Returns the solution at the end time only (use `jax.vmap` over the end time for curves).
-- Dense linear algebra.
-
-## Development
-
-```
+```sh
 uv sync
-uv run pytest -q                        # fast suite (CI)
-uv run pytest -q -m "slow or not slow"  # full suite, run before closing a milestone
-uv run python notebooks/03_flowsheet.py # regenerate a V&V report into reports/ (not tracked)
+uv run pytest -q                         # fast suite
+uv run pytest -q -m "slow or not slow"   # full suite
+uv run python notebooks/03_flowsheet.py  # regenerate the flowsheet verification report
 ```
 
-Each report records the source revision it was generated from.
-
-## License
-
-MIT
+[MIT License](LICENSE)
