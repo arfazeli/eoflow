@@ -20,13 +20,15 @@ from eoflow import Stream, Unit, mixer, solve_steady
 
 streams = {
     "cold": Stream(T=300.0, P=1e5, n=jnp.array([2.0])),  # mol/s
-    "hot":  Stream(T=360.0, P=1e5, n=jnp.array([1.0])),
-    "out":  Stream(T=310.0, P=1e5, n=jnp.array([3.0])),
+    "hot": Stream(T=360.0, P=1e5, n=jnp.array([1.0])),
+    "out": Stream(T=310.0, P=1e5, n=jnp.array([3.0])),
 }
 units = [Unit("mix", mixer, ("cold", "hot"), ("out",))]
 
+
 def enthalpy_flow(s):
     return 30.0 * s.F * s.T  # W, with Cp = 30 J/(mol K)
+
 
 solved, _, info = solve_steady(streams, units, [], enthalpy_flow)
 assert info.converged
