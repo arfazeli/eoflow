@@ -8,6 +8,7 @@ jax.config.update("jax_enable_x64", True)
 from eoflow.bdf import BDFResult, bdf
 from eoflow.components import Components, components
 from eoflow.flash import FlashResult, flash_pt
+from eoflow.flowsheet import Spec, Unit, assemble, solve_steady
 from eoflow.newton import NewtonInfo, consistent_init, newton
 from eoflow.thermo import cp_ig, h_ig, pr_ab, pr_h, pr_lnphi
 from eoflow.units import (
@@ -27,7 +28,10 @@ __all__ = [
     "Components",
     "FlashResult",
     "NewtonInfo",
+    "Spec",
     "Stream",
+    "Unit",
+    "assemble",
     "bdf",
     "components",
     "consistent_init",
@@ -45,5 +49,6 @@ __all__ = [
     "pr_lnphi",
     "pr_model",
     "separator",
+    "solve_steady",
     "splitter",
 ]

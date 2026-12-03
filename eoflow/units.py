@@ -117,3 +117,22 @@ def cstr(ins, outs, p, h):
         o.n - i.n - gen,
         jnp.stack([o.P - i.P + p.get("dP", 0.0), h(o) - h(i) - p["Q"]]),
     ])  # fmt: skip
+
+
+def cstr_holdup(ins, outs, p, h, M):
+    """Holdup form of `cstr` for dynamics (§ 4.5): returns (dM/dt, algebraic residual).
+
+    M are component holdups [mol]; the outlet has the holdup's composition and a total flow
+    that keeps the total holdup constant (perfect level control), so at dM/dt = 0 this is
+    the steady `cstr`. The volume V in the rate term is unchanged.
+    ponytail: energy stays quasi-steady (no enthalpy holdup); add one if a transient needs
+    thermal inertia.
+    """
+    (i,), (o,) = ins, outs
+    gen = p["V"] * (p["nu"].T @ p["rate"](o))
+    F_out = i.F + jnp.sum(gen)
+    g = jnp.concatenate([
+        o.n - F_out * M / jnp.sum(M),
+        jnp.stack([o.P - i.P + p.get("dP", 0.0), h(o) - h(i) - p["Q"]]),
+    ])  # fmt: skip
+    return i.n - o.n + gen, g
