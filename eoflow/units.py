@@ -1,0 +1,119 @@
+"""Streams and unit-operation residuals (docs/SPEC.md § 4). SI units (§ 1)."""
+
+from dataclasses import dataclass
+from functools import partial
+
+import jax
+import jax.numpy as jnp
+
+from eoflow.flash import flash_h, flash_pt
+from eoflow.thermo import h_ig
+
+
+@partial(jax.tree_util.register_dataclass, data_fields=["T", "P", "n"], meta_fields=[])
+@dataclass(frozen=True)
+class Stream:
+    """A material stream: T [K], P [Pa], component molar flows n [mol/s] (§ 4.1)."""
+
+    T: jax.Array
+    P: jax.Array
+    n: jax.Array
+
+    @property
+    def F(self):
+        return jnp.sum(self.n)
+
+    @property
+    def z(self):
+        # Zero flow has no composition: uniform placeholder, with a finite gradient (§ 4.1).
+        F = self.F
+        Fs = jnp.where(F > 0, F, 1.0)
+        return jnp.where(F > 0, self.n / Fs, 1.0 / self.n.size)
+
+
+def pr_model(comps, kij=None):
+    """Enthalpy flow [W] of a stream by PT flash and Peng-Robinson enthalpy (§ 3.3-3.5, § 4.1)."""
+
+    def h(s):
+        z = s.z
+        r = flash_pt(s.T, s.P, z, comps, kij)
+        return s.F * flash_h(s.T, s.P, z, r, comps, kij)
+
+    return h
+
+
+def ideal_gas_model(comps):
+    """Enthalpy flow [W] of an ideal-gas stream (§ 3.4, § 4.1)."""
+    return lambda s: jnp.dot(s.n, h_ig(s.T, comps))
+
+
+def _copy(src, dst, f=1.0):
+    """n_dst = f n_src, T and P equal: nc + 2 equations."""
+    return jnp.concatenate([dst.n - f * src.n, jnp.stack([dst.T - src.T, dst.P - src.P])])
+
+
+def mixer(ins, outs, p, h):
+    """Adiabatic mixer; outlet P is the lowest inlet P (§ 4.2)."""
+    (o,) = outs
+    return jnp.concatenate([
+        o.n - sum(s.n for s in ins),
+        jnp.stack([o.P - jnp.min(jnp.stack([s.P for s in ins])),
+                   h(o) - sum(h(s) for s in ins)]),
+    ])  # fmt: skip
+
+
+def splitter(ins, outs, p, h=None):
+    """Stream divider: outlet k gets fraction s[k] of the inlet, the last the rest (§ 4.2)."""
+    (i,) = ins
+    s = jnp.atleast_1d(p["s"])
+    fr = jnp.concatenate([s, 1.0 - jnp.sum(s, keepdims=True)])
+    return jnp.concatenate([_copy(i, o, f) for o, f in zip(outs, fr)])
+
+
+def separator(ins, outs, p, h=None):
+    """Component splitter: outs[0] gets fraction xi[c] of component c; both at inlet T, P (§ 4.2).
+
+    ponytail: no energy balance (idealized separation), as the Williams-Otto separators need.
+    """
+    (i,) = ins
+    xi = p["xi"]
+    return jnp.concatenate([_copy(i, outs[0], xi), _copy(i, outs[1], 1.0 - xi)])
+
+
+def heater(ins, outs, p, h):
+    """Heater or cooler: duty Q [W] (> 0 into the unit), pressure drop dP [Pa] (§ 4.2)."""
+    (i,), (o,) = ins, outs
+    return jnp.concatenate([
+        o.n - i.n,
+        jnp.stack([o.P - i.P + p.get("dP", 0.0), h(o) - h(i) - p["Q"]]),
+    ])  # fmt: skip
+
+
+def flash_drum(ins, outs, p, h):
+    """Vapour-liquid drum: outs = (vapour, liquid) at drum T and P = P_in - dP, duty Q (§ 4.2).
+
+    The split is flash_pt of the feed at the vapour outlet's T and P, so one-phase feeds give
+    a zero-flow outlet instead of an infeasible equilibrium equation.
+    """
+    (i,), (v, liq) = ins, outs
+    r = flash_pt(v.T, v.P, i.z, p["comps"], p.get("kij"))
+    return jnp.concatenate([
+        v.n - i.F * r.beta * r.y,
+        liq.n - i.F * (1.0 - r.beta) * r.x,
+        jnp.stack([liq.T - v.T, v.P - i.P + p.get("dP", 0.0), liq.P - v.P,
+                   h(v) + h(liq) - h(i) - p["Q"]]),
+    ])  # fmt: skip
+
+
+def cstr(ins, outs, p, h):
+    """Steady CSTR: n_out = n_in + V nuᵀ rate(out), duty Q, pressure drop dP (§ 4.2).
+
+    rate(stream) -> (n_rxn,) mol/(m³ s) at outlet conditions; heat of reaction is in h through
+    the elements enthalpy reference (§ 3.1).
+    """
+    (i,), (o,) = ins, outs
+    gen = p["V"] * (p["nu"].T @ p["rate"](o))
+    return jnp.concatenate([
+        o.n - i.n - gen,
+        jnp.stack([o.P - i.P + p.get("dP", 0.0), h(o) - h(i) - p["Q"]]),
+    ])  # fmt: skip

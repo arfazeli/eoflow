@@ -98,3 +98,21 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 - `flash_ph(P, H, z, comps, kij=None, T_lo=150, T_hi=1000) -> (T, FlashResult, converged)`: Newton on `flash_h(T) = H` with `dH/dT` from forward-mode autodiff through `flash_pt`, safeguarded by bisection in `[T_lo, T_hi]`; then one implicit-function step, so `T` has derivatives in P, H, z. If `H` is outside `[h(T_lo), h(T_hi)]`, `converged` is false and `T` is the bracket end reached (no extrapolation).
 - Checks: saturation T and P against `thermo` `FlashVL` (VF = 0, 1) within 1e-6 relative (measured 1e-11), incipient-phase fugacity equality 1e-10, and `flash_pt` changes phase count 0.01 K (or 10 Pa) either side. PH round trip to 1e-8 K (measured 3e-13) in one- and two-phase regions and 0.05 K from both phase boundaries; thermo's enthalpy at a PT flash returns thermo's T within 1e-5 K (measured 5e-7, limited by thermo's flash); adiabatic mixing closes energy to 1e-8 (measured 2e-16); derivatives of `bubble_T` and of `flash_ph`'s T vs central differences.
 
+
+## 4 Flowsheet API
+
+### 4.1 Streams and enthalpy models
+
+- `Stream(T, P, n)`: frozen pytree; `T` K, `P` Pa, `n` component molar flows mol/s in the `Components` order. Total flow `F = Σ n` and composition `z = n / F` are derived, never stored. At `F = 0`, `z` is a uniform placeholder `1/nc` (the `n/F` branch is guarded so gradients stay finite).
+- An enthalpy model is a function `h(stream) -> W`, the enthalpy flow on the elements reference (§ 3.1), so heats of reaction need no separate term. `pr_model(comps, kij=None)`: `F · flash_h(T, P, z, flash_pt(T, P, z))` (§ 3.3–3.5), zero at `F = 0`. `ideal_gas_model(comps)`: `n · h_ig(T)` (§ 3.4). Any other function with the same signature works, such as a constant-cp model.
+
+### 4.2 Unit residuals
+
+- Every unit is a pure function `unit(ins, outs, p, h) -> residual`: `ins`, `outs` tuples of `Stream`, `p` a dict of unit variables (numbers or arrays, plus non-numeric constants such as `comps` or a rate function), `h` the enthalpy model (unused by splitter and separator). Residuals are in SI, unscaled. A unit has one equation per outlet variable, so a unit is square in its outlets once the inlets and `p` are given; a specification (an outlet T instead of a duty Q) swaps an entry of `p` for an outlet variable.
+- `mixer` (nc + 2): `n_out = Σ n_in`, `P_out = min P_in`, `h(out) = Σ h(in)`.
+- `splitter`, `p = {s}` (m(nc + 2) for m outlets): outlet k gets the fraction `s_k` of the inlet (`s` has m − 1 entries, the last outlet the rest), at the inlet T and P.
+- `separator`, `p = {xi}` (2(nc + 2)): `n_0 = ξ ⊙ n_in`, `n_1 = (1 − ξ) ⊙ n_in`, both at the inlet T and P; no energy balance (an idealized component split).
+- `heater`, `p = {Q, dP = 0}` (nc + 2): `n_out = n_in`, `P_out = P_in − dP`, `h(out) = h(in) + Q`.
+- `flash_drum`, `p = {Q, dP = 0, comps, kij = None}`, `outs = (vapour, liquid)` (2nc + 4): with `r = flash_pt(T_V, P_V, z_in)`, `n_V = F_in β y`, `n_L = F_in (1 − β) x`, `T_L = T_V`, `P_V = P_in − dP`, `P_L = P_V`, `h(V) + h(L) = h(in) + Q`. A one-phase feed gives a zero-flow outlet (`β = 0` or `1`), so the same equations hold on both sides of a phase boundary; the residual is continuous there, its Jacobian is not.
+- `cstr`, `p = {V, Q, dP = 0, nu, rate}` (nc + 2): `n_out = n_in + V νᵀ rate(out)`, `P_out = P_in − dP`, `h(out) = h(in) + Q`; `rate(stream) -> (n_rxn,)` mol/(m³ s) at the outlet (perfect mixing), `ν` (n_rxn, nc) negative for reactants (§ 1).
+- Checks: the mixer reaches the closed-form constant-cp mixing temperature to 1e-10 relative; splitter and separator outlets equal the closed form to 1e-13; an adiabatic first-order exothermic CSTR equals `brentq` on its scalar energy balance to 1e-10; a Sabatier CSTR conserves C, H, O to 1e-14. With `pr_model`, against `thermo` (slow suite): the PR mixer outlet T equals thermo's PH flash of the summed enthalpy within 1e-5 K (measured 4e-7), the heater duty equals thermo's enthalpy change within 1e-6 relative (measured 6e-10), and an adiabatic drum letdown (two-phase, and all-vapour with an exactly zero liquid flow) gives thermo's T within 1e-5 K and β within 1e-6, with material balance to 1e-14. Zero-flow streams give finite enthalpy and gradients; the drum Jacobian (`jacfwd`) equals central differences to 1e-6 (measured 2e-9).
