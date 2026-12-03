@@ -1,10 +1,9 @@
 """Williams-Otto plant as an eoflow flowsheet (docs/SPEC.md § 4.6).
 
 Formulation: Zhang et al. (2025), arXiv:2509.21077, Supplementary Eqs. (S45)-(S52), the
-equation-oriented form of Biegler, Grossmann & Westerberg (1997) § 8.2.1, with the reactor
-mass V rho (rho = 50) in the rates and ROI as printed in arXiv:2511.18998, Annex AN6 (the
-2025 equations as extracted show V alone; the ROI is the same either way, because the model is
-homogeneous of degree zero in V and the flows, but the bounds F_A, F_B >= 1 need rho).
+equation-oriented form of Biegler, Grossmann & Westerberg (1997) § 8.2.1. The rates and ROI
+use the reactor mass V rho (rho = 50), as printed in S46-S47 (and in arXiv:2511.18998,
+Annex AN6). A first transcription from PDF text extraction lost the rho glyph.
 Fictitious components A, B, C, E, P, G in that order (the source's order); mass basis.
 
 Units are the source's, not SI (the one exception to § 1, because the published ROI and bounds
@@ -34,11 +33,15 @@ P0 = 1e5  # Pa, not used by any equation
 RHO = 50.0  # lb/ft3 (AN6); V * RHO is the reactor mass in klb
 ROI_PUBLISHED = 121.1  # % (Zhang et al. 2025, IPOPT on S46-S52)
 ROI_PUBLISHED_TRF = 121.03  # % (arXiv:2511.18998, local optimum of AN6 by a trust-region method)
-# Optimum of S46-S52 (with rho) from an independent SciPy SLSQP solve of the source equations
-# (simultaneous, 30 starts): ROI 121.10877 %. The ROI is homogeneous of degree zero in V and the
-# flows; the product bound F_P <= 4.763 is active and picks the point on that ray.
-# Order: V, T [100 R], eta, F_A, F_B.
-X_OPT = (0.0307695564, 6.74352470, 0.100173098, 13.4779980, 30.7171837)
+F_P_MAX = 4.763  # (S52)
+# Optimum of S46-S52 from an independent SciPy SLSQP solve of the source equations (simultaneous,
+# 30 starts): ROI 121.10877 %. The optimum is not a point: at fixed T and eta the ROI is
+# homogeneous of degree zero in V and the flows, so every common scale that keeps S52 feasible
+# is optimal. Convention for pointwise comparisons (M4): the largest such scale, where F_P is at
+# its cap. SLSQP's point (V 0.0307695564, F_A 13.4779980, F_B 30.7171837, F_P 4.754679) scaled
+# by 4.763 / 4.754679. Order: V, T [100 R], eta, F_A, F_B.
+_C = F_P_MAX / 4.754679
+X_OPT = (0.0307695564 * _C, 6.74352470, 0.100173098, 13.4779980 * _C, 30.7171837 * _C)
 
 
 def h_unit(s):
@@ -71,7 +74,9 @@ def column(ins, outs, p, h=None):
 def flowsheet(V, T_hR, eta, FA, FB, guess=None):
     """(streams, units, specs) for the plant at decision variables x = (V, T, eta, F_A, F_B).
 
-    T_hR in hundreds of degrees R (the source's unit). `guess` maps stream names to Streams.
+    T_hR in hundreds of degrees R (the source's unit). `guess` maps stream names to Streams;
+    feeds in it are ignored (the decision variables set them), so a previous solution can be
+    passed whole.
     """
     T = T_hR * 100.0 / 1.8
     e = jnp.eye(6)
@@ -81,7 +86,7 @@ def flowsheet(V, T_hR, eta, FA, FB, guess=None):
         "FA": Stream(jnp.float64(T), jnp.float64(P0), FA * e[0]),
         "FB": Stream(jnp.float64(T), jnp.float64(P0), FB * e[1]),
         **{k: g for k in ("mix", "eff", "waste", "dec", "prod", "bot", "purge", "rec")},
-        **(guess or {}),
+        **{k: v for k, v in (guess or {}).items() if k not in ("FA", "FB")},
     }
     # ponytail: no free duty with a T spec: in this model it is identically zero, i.e. pure
     # round-off, which stalled BDF under an absolute tolerance (report 3, § 7).

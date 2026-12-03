@@ -56,8 +56,12 @@ Tested against the Bari stiff test set, SUNDIALS IDAS, SciPy, closed-form soluti
 
 ```
 uv sync
-uv run pytest -q
+uv run pytest -q                        # fast suite (CI)
+uv run pytest -q -m "slow or not slow"  # full suite, run before closing a milestone
+uv run python notebooks/03_flowsheet.py # regenerate a V&V report into reports/ (not tracked)
 ```
+
+Each report records the source revision it was generated from.
 
 ## License
 

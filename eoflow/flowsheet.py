@@ -44,25 +44,51 @@ def _spec_value(s, var):
     return getattr(s, var)
 
 
+def _ports(units):
+    """({stream: producer}, {stream: consumer}); a stream has at most one of each (§ 4.3).
+
+    A stream used twice as an inlet would be counted twice and create material; a branch
+    needs an explicit splitter.
+    """
+    producer, consumer = {}, {}
+    for u in units:
+        for k, s in enumerate(u.outs):
+            if s in producer:
+                raise ValueError(
+                    f"stream {s!r} is outlet {producer[s]} and outlet {u.name}.out[{k}]"
+                )
+            producer[s] = f"{u.name}.out[{k}]"
+        for k, s in enumerate(u.ins):
+            if s in consumer:
+                raise ValueError(f"stream {s!r} is inlet {consumer[s]} and inlet {u.name}.in[{k}]; "
+                                 "use a splitter to branch a stream")  # fmt: skip
+            consumer[s] = f"{u.name}.in[{k}]"
+    return producer, consumer
+
+
 def _check(streams, units, specs):
     """Structural checks (§ 4.3); returns {stream: producing unit name}."""
-    producer = {}
     for u in units:
         for s in (*u.ins, *u.outs):
             if s not in streams:
                 raise ValueError(f"unit {u.name!r}: unknown stream {s!r}")
-        for s in u.outs:
-            if s in producer:
-                raise ValueError(f"stream {s!r} is an outlet of {producer[s]!r} and {u.name!r}")
-            producer[s] = u.name
         missing = [k for k in u.free if k not in u.p]
         if missing:
             raise ValueError(f"unit {u.name!r}: free keys {missing} are not in p")
+    _ports(units)
+    producer = {s: u.name for u in units for s in u.outs}
     for sp in specs:
         if sp.stream not in streams:
             raise ValueError(f"spec on unknown stream {sp.stream!r}")
         if sp.stream not in producer:
             raise ValueError(f"spec on feed stream {sp.stream!r}: change the feed instead")
+        nc = streams[sp.stream].n.size
+        ok = sp.var in ("T", "P", "F") or (
+            isinstance(sp.var, int) and not isinstance(sp.var, bool) and 0 <= sp.var < nc
+        )
+        if not ok:
+            raise ValueError(f"spec {sp.stream}.{sp.var}: var must be 'T', 'P', 'F' or a "
+                             f"component index in 0..{nc - 1}")  # fmt: skip
     return producer
 
 
@@ -185,7 +211,8 @@ def solve_sequential(streams, units, specs, h, tears, *, wegstein=True, tol=1e-1
         S.update(unravel_t(x))
         n_it += one_pass()
         g, _ = tear_vec()
-        err = float(jnp.max(jnp.abs(g - x) / (jnp.abs(x) + 1e-12)))
+        # An acyclic plant has no tears: one pass is the solution.
+        err = float(jnp.max(jnp.abs(g - x) / (jnp.abs(x) + 1e-12))) if x.size else 0.0
         hist.append(err)
         if err < tol:
             conv = True
@@ -248,6 +275,7 @@ def to_mermaid(units, streams=None, labels=None, fmt=".3g", unit="", scale=1.0):
     solved flowsheet), its total flow times `scale` (a unit conversion) followed by `unit`.
     """
     labels = labels or {}
+    _ports(units)  # one producer and one consumer per stream, as an edge needs
     producer = {o: u.name for u in units for o in u.outs}
     consumer = {i: u.name for u in units for i in u.ins}
     lines = ["flowchart LR", *(f'  {u.name}["{u.name}"]' for u in units)]

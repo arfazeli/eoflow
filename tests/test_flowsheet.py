@@ -4,9 +4,29 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from eoflow.bdf import bdf
 from eoflow.components import components
-from eoflow.flowsheet import Spec, Unit, assemble, solve_steady, to_mermaid
-from eoflow.units import Stream, cstr, flash_drum, heater, mixer, pr_model, separator, splitter
+from eoflow.flowsheet import (
+    Spec,
+    Unit,
+    assemble,
+    assemble_dynamic,
+    solve_sequential,
+    solve_steady,
+    to_mermaid,
+)
+from eoflow.newton import consistent_init
+from eoflow.units import (
+    Stream,
+    cstr,
+    cstr_holdup,
+    flash_drum,
+    heater,
+    mixer,
+    pr_model,
+    separator,
+    splitter,
+)
 
 CP, HF = jnp.array([30.0, 50.0]), jnp.array([-1e4, -3e4])
 F0, VK, XI, S_PURGE, P0 = 1.0, 2.0, jnp.array([0.9, 0.05]), 0.1, 2e5
@@ -96,7 +116,11 @@ def test_to_mermaid_edges():
     [
         ("dof", "degrees of freedom 1"),
         ("spec_feed", "feed stream 'feed'"),
-        ("two_producers", "'rec' is an outlet of"),
+        ("two_producers", "'rec' is outlet SPL.out[1] and outlet H.out[0]"),
+        ("two_consumers", "'bot' is inlet H.in[0] and inlet H2.in[0]"),
+        ("repeated_inlet", "'bot' is inlet H.in[0] and inlet H.in[1]"),
+        ("spec_index", "component index in 0..1"),
+        ("spec_var", "var must be"),
         ("unknown", "unknown stream 'nope'"),
         ("free_key", "free keys ['Qx']"),
     ],
@@ -109,6 +133,17 @@ def test_structural_errors(case, msg):
         specs = [Spec("feed", "T", 300.0)]
     elif case == "two_producers":
         units = units + [Unit("H", heater, ("bot",), ("rec",), {"Q": 0.0})]
+    elif case == "two_consumers":  # one feed counted twice would create material
+        streams = {**streams, "x1": streams["mix"], "x2": streams["mix"]}
+        units = units + [Unit("H", heater, ("bot",), ("x1",), {"Q": 0.0}),
+                         Unit("H2", heater, ("bot",), ("x2",), {"Q": 0.0})]  # fmt: skip
+    elif case == "repeated_inlet":
+        streams = {**streams, "x1": streams["mix"]}
+        units = units + [Unit("H", mixer, ("bot", "bot"), ("x1",))]
+    elif case == "spec_index":  # JAX would clamp index 5 to the last component
+        specs = specs + [Spec("purge", 5, 0.1)]
+    elif case == "spec_var":
+        specs = specs + [Spec("purge", "n", 0.1)]
     elif case == "unknown":
         units = units + [Unit("H", heater, ("nope",), ("x",), {"Q": 0.0})]
     elif case == "free_key":
@@ -142,6 +177,36 @@ def pr_recycle():
     S_, fr, info = solve_steady(streams, units, [Spec("cold", "T", T)], h)
     ref = thermo_flasher(hc).flash(T=T, P=P, zs=list(map(float, S_["cold"].z)))
     return S_, fr, info, h, f, ref.VF
+
+
+def test_sequential_without_tears_equals_eo():
+    feed = S(300.0, P0, [1.0, 0.5])
+    streams = {"feed": feed, "out": S(320.0, P0, [1.0, 0.5])}
+    units = [Unit("H", heater, ("feed",), ("out",), {"Q": 2e3})]
+    S_sm, _, info = solve_sequential(streams, units, [], h_cp, [])
+    S_eo, _, _ = solve_steady(streams, units, [], h_cp)
+    assert info["converged"] and info["passes"] == 1
+    assert abs(float(S_sm["out"].T - S_eo["out"].T)) < 1e-9
+
+
+@pytest.mark.slow  # compiles the BDF integrator on the flowsheet DAE
+def test_holdup_tank_step_response_vs_analytic():
+    """Inert, perfectly mixed tank (holdup M, flow F): outlet 1 - exp(-t F/M) after a step."""
+    M, F = 2.0, 0.5
+    streams = {"feed": S(300.0, P0, [0.0, F]), "out": S(300.0, P0, [F, 0.0])}
+    p = {"V": 1.0, "Q": 0.0, "nu": jnp.zeros((1, 2)), "rate": lambda s: jnp.zeros(1)}
+    units = [Unit("tank", cstr, ("feed",), ("out",), p, dyn=cstr_holdup)]
+    rhs, y0, n_diff, unpack, pack = assemble_dynamic(
+        streams, units, [], h_cp, {"tank": jnp.array([M, 0.0])}
+    )
+    pf = pack({"feed": streams["feed"]})
+    y0, ci = consistent_init(rhs, 0.0, y0, pf, n_diff)
+    assert bool(ci.converged)
+    for k in (1.0, 2.0):  # t = tau, 2 tau
+        r = bdf(rhs, 0.0, y0, k * M / F, pf, n_diff=n_diff, rtol=1e-10, atol=1e-12)
+        x_B = float(unpack(r.y, pf)[0]["out"].z[1])
+        print(f"tank t = {k:g} tau: x_B {x_B:.10f} vs {1 - np.exp(-k):.10f}")
+        assert bool(r.success) and abs(x_B - (1 - np.exp(-k))) < 1e-7
 
 
 @pytest.mark.slow  # compiles Newton through the PR flash
