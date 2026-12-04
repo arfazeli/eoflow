@@ -16,9 +16,10 @@ residuals square. It has no heat of reaction and the reactions conserve mass, so
 reactor (Q = 0) is isothermal at the feed temperature: the feeds carry the reactor T.
 """
 
+import jax
 import jax.numpy as jnp
 
-from eoflow.flowsheet import Unit
+from eoflow.flowsheet import Unit, assemble
 from eoflow.units import Stream, cstr, cstr_holdup, mixer, separator, splitter
 
 NAMES = ("A", "B", "C", "E", "P", "G")
@@ -107,3 +108,43 @@ def roi(S, V, FA, FB):
     m = V * RHO
     num = 2207 * FP + 50 * Fpurge - 168 * FA - 252 * FB - 2.22 * Feff - 84 * FG - 60 * m
     return num / (600 * m) * 100
+
+
+def feeds_x(x):
+    """Feed streams for decisions x = (V, T_hR, eta, F_A, F_B) (jnp array, traceable)."""
+    T, e = x[1] * 100.0 / 1.8, jnp.eye(6)
+    return {k: Stream(T, jnp.float64(P0), x[i] * e[j])
+            for k, i, j in (("FA", 3, 0), ("FB", 4, 1))}  # fmt: skip
+
+
+def decision_problem(x0, guess=None):
+    """`(residual(u, x), u0, unpack(u, x))` with all five decisions explicit (docs/SPEC.md § 5.1).
+
+    x = jnp.array([V, T_hR, eta, F_A, F_B]) sets the feeds and the unit parameters
+    (reactor mass V rho, split fraction eta); the flowsheet is assembled once at x0, so a new x
+    reuses the compiled residual. Rows are scaled by 1 / max |J_row| at (u0, x0), as in
+    `solve_steady`; scaling changes neither the root nor du/dx.
+    """
+    raw, u0, unpack_, _ = assemble(*flowsheet(*x0, guess=guess), h_unit)
+    x0 = jnp.asarray(x0, jnp.float64)
+
+    def p_x(x):
+        return {"reactor": {"V": x[0] * RHO}, "splitter": {"s": x[2]}}
+
+    def unscaled(u, x):
+        return raw(u, feeds_x(x), p_x(x))
+
+    scale = 1.0 / jnp.maximum(jnp.max(jnp.abs(jax.jacfwd(unscaled)(u0, x0)), axis=1), 1e-300)
+
+    def residual(u, x):
+        return scale * unscaled(u, x)
+
+    def unpack(u, x):
+        return unpack_(u, feeds_x(x))[0]
+
+    return residual, u0, unpack
+
+
+def roi_x(unpack, u, x):
+    """ROI (%) at state u and decisions x, with `unpack` from `decision_problem`."""
+    return roi(unpack(u, x), x[0], x[3], x[4])

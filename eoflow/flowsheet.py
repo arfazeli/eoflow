@@ -96,15 +96,18 @@ def _spec_residuals(specs, S):
     return [jnp.atleast_1d(_spec_value(S[sp.stream], sp.var) - sp.value) for sp in specs]
 
 
-def _args(u, S, fr):
-    return tuple(S[k] for k in u.ins), tuple(S[k] for k in u.outs), {**u.p, **fr[u.name]}
+def _args(u, S, fr, p=None):
+    pu = {**u.p, **(p or {}).get(u.name, {}), **fr[u.name]}  # free variables win over p
+    return tuple(S[k] for k in u.ins), tuple(S[k] for k in u.outs), pu
 
 
 def assemble(streams, units, specs, h):
-    """Map a flowsheet to `(residual(u, feeds), u0, unpack, feeds)` (§ 4.3).
+    """Map a flowsheet to `(residual(u, feeds, p=None), u0, unpack, feeds)` (§ 4.3).
 
     `streams` maps every stream name to a Stream (the value or the initial guess). Feeds are
-    the streams no unit produces. Raises ValueError on structural errors or DOF != 0.
+    the streams no unit produces. `p` maps unit names to parameter overrides merged over
+    `Unit.p`, so unit parameters can be differentiated like feeds (§ 5.1). Raises ValueError
+    on structural errors or DOF != 0.
     """
     units, specs = tuple(units), tuple(specs)
     producer = _check(streams, units, specs)
@@ -117,9 +120,9 @@ def assemble(streams, units, specs, h):
         unk, fr = unravel(u)
         return {**feeds, **unk}, fr
 
-    def residual(u, feeds=feeds):
+    def residual(u, feeds=feeds, p=None):
         S, fr = unpack(u, feeds)
-        r = [u_.fn(*_args(u_, S, fr), h) for u_ in units]
+        r = [u_.fn(*_args(u_, S, fr, p), h) for u_ in units]
         return jnp.concatenate(r + _spec_residuals(specs, S))
 
     n_eq = jax.eval_shape(residual, u0).shape[0]
@@ -133,23 +136,25 @@ def assemble(streams, units, specs, h):
     return residual, u0, unpack, feeds
 
 
-def solve_steady(streams, units, specs, h, **newton_kw):
+def solve_steady(streams, units, specs, h, p=None, **newton_kw):
     """Steady state by Newton on the assembled residual (§ 2.2, § 4.3).
 
     Returns (streams, free, NewtonInfo): all streams by name, free unit variables by unit.
+    `p` overrides unit parameters as in `assemble`.
     Rows are scaled by 1 / max |J_row| at the initial guess, fixed during the solve: the
     Newton step is unchanged, only the line-search merit function is balanced across
     mol/s, Pa and W rows.
     """
     residual, u0, unpack, feeds = assemble(streams, units, specs, h)
-    J0 = jax.jacfwd(residual)(u0, feeds)
+    p = p or {}
+    J0 = jax.jacfwd(residual)(u0, feeds, p)
     scale = 1.0 / jnp.maximum(jnp.max(jnp.abs(J0), axis=1), 1e-300)
     # ponytail: scaling frozen at u0; recompute it per Newton step if a flowsheet moves far.
 
-    def F(u, feeds, scale):
-        return scale * residual(u, feeds)
+    def F(u, feeds, scale, p):
+        return scale * residual(u, feeds, p)
 
-    u, info = newton(F, u0, (feeds, scale), **newton_kw)
+    u, info = newton(F, u0, (feeds, scale, p), **newton_kw)
     S, fr = unpack(u, feeds)
     return S, fr, info
 

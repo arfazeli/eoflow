@@ -148,3 +148,22 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 ### 4.7 Diagrams
 
 - `to_mermaid(units, streams=None, labels=None, fmt=".3g", unit="", scale=1.0) -> str`: a left-to-right Mermaid flowchart generated from the flowsheet data: units as boxes, feeds and products as terminal nodes, one edge per stream labelled with its name (or `labels[name]`) and, given solved streams, its total flow × `scale` with `unit`. Report figures are built from solved flowsheets, never with hand-typed values; plotted quantities are in SI.
+
+## 5 Estimation and optimization
+
+### 5.1 Steady-state sensitivities
+
+- A converged steady state $u^*(p)$ solves $F(u^*, p) = 0$. By the implicit function theorem, with $J_u = \partial F/\partial u$ nonsingular at $u^*$,
+  $$\frac{\mathrm{d}u^*}{\mathrm{d}p} = -J_u^{-1} J_p, \qquad J_p = \frac{\partial F}{\partial p}.$$
+  `implicit_jacobian(residual, u, args)` (`eoflow/estimate.py`) returns it for any pytree `args`, from one LU factorization of $J_u$ (`jacfwd`, dense LU as in § 2.2). Each leaf of the result has shape `(u.size, *leaf.shape)`.
+- Objective gradient, `steady_grad(objective, residual, u, args) -> (f, df/dargs)` for $f(u, p)$:
+  $$\frac{\mathrm{d}f}{\mathrm{d}p} = \frac{\partial f}{\partial p} + \frac{\partial f}{\partial u}\frac{\mathrm{d}u^*}{\mathrm{d}p} = \frac{\partial f}{\partial p} - \lambda^\top J_p, \qquad J_u^\top \lambda = \Big(\frac{\partial f}{\partial u}\Big)^{\!\top}.$$
+  The adjoint form costs one transposed solve and one vector–Jacobian product, independent of the number of parameters.
+- Row scaling of $F$ (§ 4.3) changes neither the root nor $\mathrm{d}u^*/\mathrm{d}p$.
+- Unit parameters as inputs: `assemble`'s `residual(u, feeds, p=None)` takes `p = {unit: {key: value}}`, merged over `Unit.p`; a free unit variable is never overridden. `solve_steady(..., p=None)` passes it through. With `p=None` results are bit-identical to § 4.3.
+- Williams–Otto decisions (§ 4.6): `decision_problem(x0) -> (residual(u, x), u0, unpack(u, x))` with $x = (V, T, \eta, F_A, F_B)$ ($T$ in hundreds of °R) setting the feeds and the parameters $V\rho$ and $\eta$; assembled once at $x_0$, rows scaled at $(u_0, x_0)$. `roi_x(unpack, u, x)` is the ROI (S46) on top of it. The flowsheet's uniform initial guess has $\kappa(J_u) \approx 10^{17}$ (every stream at the feed temperature), so a solve at a new $x$ starts from a converged state ($\kappa(J_u) \approx 10^3$ at $x = (0.06, 6.3, 0.2, 20, 40)$), not from `u0`.
+- Checks:
+  - isothermal recycle (§ 4.3): $\mathrm{d}(\text{flows})/\mathrm{d}(F_0, s)$ equals the derivative of the closed form to $10^{-10}$ relative (measured $2.5 \times 10^{-16}$);
+  - Williams–Otto at $x = (0.06, 6.3, 0.2, 20, 40)$: all five columns of $\mathrm{d}n_{\mathrm{eff}}/\mathrm{d}x$ and $\mathrm{d}\,\mathrm{ROI}/\mathrm{d}x$ equal central differences ($h_j = 10^{-4}|x_j|$) of the independent `fsolve` model of S47–S51 to $10^{-6}$ relative per column (measured $3.1 \times 10^{-7}$ flows, $6.4 \times 10^{-7}$ ROI, the $O(h^2)$ truncation: central differences of separately converged eoflow solves give the same numbers);
+  - adjoint and forward gradients agree to $10^{-12}$ relative to $\|\partial f/\partial x\|_\infty$ (measured $1.1 \times 10^{-13}$, and $3 \times 10^{-15}$ at `X_OPT`, where $\|\nabla \mathrm{ROI}\| = 3.5 \times 10^{-3}$, i.e. stationary);
+  - ROI is homogeneous of degree zero in $(V, F_A, F_B)$, so along $d = (V, 0, 0, F_A, F_B)$: $|\nabla \mathrm{ROI} \cdot d| / (\|\nabla \mathrm{ROI}\|\,\|d\|) \le 10^{-8}$ (measured $8 \times 10^{-18}$ at the interior point, $2 \times 10^{-11}$ at `X_OPT`).

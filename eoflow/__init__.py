@@ -7,6 +7,7 @@ jax.config.update("jax_enable_x64", True)
 
 from eoflow.bdf import BDFResult, bdf
 from eoflow.components import Components, components
+from eoflow.estimate import implicit_jacobian, steady_grad
 from eoflow.flash import FlashResult, flash_pt
 from eoflow.flowsheet import Spec, Unit, assemble, solve_steady
 from eoflow.newton import NewtonInfo, consistent_init, newton
@@ -42,6 +43,7 @@ __all__ = [
     "h_ig",
     "heater",
     "ideal_gas_model",
+    "implicit_jacobian",
     "mixer",
     "newton",
     "pr_ab",
@@ -51,4 +53,5 @@ __all__ = [
     "separator",
     "solve_steady",
     "splitter",
+    "steady_grad",
 ]
