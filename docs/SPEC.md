@@ -167,3 +167,22 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
   - Williams–Otto at $x = (0.06, 6.3, 0.2, 20, 40)$: all five columns of $\mathrm{d}n_{\mathrm{eff}}/\mathrm{d}x$ and $\mathrm{d}\,\mathrm{ROI}/\mathrm{d}x$ equal central differences ($h_j = 10^{-4}|x_j|$) of the independent `fsolve` model of S47–S51 to $10^{-6}$ relative per column (measured $3.1 \times 10^{-7}$ flows, $6.4 \times 10^{-7}$ ROI, the $O(h^2)$ truncation: central differences of separately converged eoflow solves give the same numbers);
   - adjoint and forward gradients agree to $10^{-12}$ relative to $\|\partial f/\partial x\|_\infty$ (measured $1.1 \times 10^{-13}$, and $3 \times 10^{-15}$ at `X_OPT`, where $\|\nabla \mathrm{ROI}\| = 3.5 \times 10^{-3}$, i.e. stationary);
   - ROI is homogeneous of degree zero in $(V, F_A, F_B)$, so along $d = (V, 0, 0, F_A, F_B)$: $|\nabla \mathrm{ROI} \cdot d| / (\|\nabla \mathrm{ROI}\|\,\|d\|) \le 10^{-8}$ (measured $8 \times 10^{-18}$ at the interior point, $2 \times 10^{-11}$ at `X_OPT`).
+
+### 5.2 Parameter estimation
+
+- Model (`benchmarks/wo_batch.py`): Williams–Otto kinetics (§ 4.6) in an isothermal constant-mass batch, mass fractions $x = (x_A, x_B, x_C, x_E, x_P, x_G)$,
+  $$\frac{\mathrm{d}x}{\mathrm{d}t} = \nu^\top r, \qquad r = \big(k_1 x_A x_B,\; k_2 x_B x_C,\; k_3 x_P x_C\big),$$
+  in the source units ($t$ in hours, $T$ in hundreds of °R). Parameters, centred at $T_{\mathrm{ref}} = 6.5$ to decorrelate the source form $k_i = a_i e^{-b_i/T}$:
+  $$k_i(T) = \exp(\theta_i)\,\exp\!\Big[-b_i\Big(\frac{1}{T} - \frac{1}{T_{\mathrm{ref}}}\Big)\Big], \qquad \theta = (\ln k_1^{\mathrm{ref}}, \ln k_2^{\mathrm{ref}}, \ln k_3^{\mathrm{ref}}, b_1, b_2, b_3).$$
+- Design: runs at $T \in \{6.0, 6.5, 7.0\}$ from $x_0 = (0.4, 0.6, 0, 0, 0, 0)$; all six fractions observed at 8 times per run, log-spaced over $[0.2, 20]/k_1(T)$ hours; $m = 144$ observations with independent noise $\mathcal{N}(0, \sigma^2)$, $\sigma = 0.002$. `predict(θ)` restarts `bdf` at each observation time (`lax.scan`), with sensitivities by `jacfwd` (§ 2.5). Before any fit: $\tilde J = J/\sigma$ at the truth has rank 6 and $\kappa(\tilde J) = 574$.
+- `levenberg_marquardt(resid, theta0, *, jac=None, tol=1e-10, max_iter=100) -> (theta, LMInfo)`: step
+  $$\big(J^\top J + \mu\,\mathrm{diag}(J^\top J)\big)\,\delta = -J^\top r,$$
+  $\mu \leftarrow \mu/3$ on a decrease of $\tfrac12\|r\|^2$, $\mu \leftarrow 10\mu$ otherwise. Converged when $\|\delta\| \le \mathrm{tol}\,(\|\theta\| + \mathrm{tol})$ or $\max_j |J_j^\top r| / (\|J_j\|\,\|r\|) \le \mathrm{tol}$ (scale-free, valid at zero residual). A Python loop over caller-jitted `resid` and `jac`: SciPy is a test-only dependency (AGENTS.md).
+- `fisher_ci(J, sigma, z=1.959963984540054) -> (cov, half_width)`, known $\sigma$:
+  $$\mathcal{I} = \frac{J^\top J}{\sigma^2}, \qquad \mathrm{Cov}(\hat\theta) \approx \mathcal{I}^{-1}, \qquad \hat\theta_i \pm z_{0.975}\sqrt{(\mathcal{I}^{-1})_{ii}},$$
+  with $\mathcal{I}^{-1}$ from the SVD of $J/\sigma$, evaluated at $\hat\theta$.
+- Checks (references independent of eoflow: the model rewritten in NumPy and solved by SciPy Radau, rtol $10^{-12}$, for data and Jacobian; `scipy.optimize.least_squares` for the fitter):
+  - `jacfwd` through `bdf` (rtol $10^{-10}$) vs central differences of the SciPy model: $\le 10^{-5}$ per column (measured $\le 6 \times 10^{-9}$);
+  - LM vs `least_squares(method="lm")`: $10^{-8}$ on an exponential fit (fast suite), $10^{-6}$ on the batch model (measured $1.8 \times 10^{-10}$);
+  - noiseless SciPy data from $\theta_0 = \theta^\star + (0.5, 0.5, 0.5, 0.1 b^\star)$: $|\hat\theta_i - \theta_i^\star| \le 0.01\,w_i$ (measured $4.8 \times 10^{-6}\,w_i$; $w_i$ the 95 % half-width), in 6 iterations;
+  - coverage over $N = 200$ seeded datasets (seed 20261205), all from $\theta_0$: per-parameter counts of $|\hat\theta_i - \theta_i^\star| \le w_i$ and of the joint test $(\hat\theta - \theta^\star)^\top \mathcal{I} (\hat\theta - \theta^\star) \le \chi^2_6(0.95)$ lie in the central 99 % band of $\mathrm{Binomial}(200, 0.95)$, $[181, 197]$. Measured: 189, 187, 186, 189, 188, 191; joint 191; 0 failed fits (a failed fit counts as a miss). The 200 fits reuse one compilation.
