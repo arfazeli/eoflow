@@ -1,13 +1,16 @@
 """Flowsheets: EO assembly and steady solve, sequential-modular solve, dynamics (SPEC § 4.3-4.5)."""
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from numbers import Number
+from types import MappingProxyType
 
 import jax
 import jax.numpy as jnp
 from jax.flatten_util import ravel_pytree
 
 from eoflow.newton import newton
+from eoflow.units import Stream
 
 
 @dataclass(frozen=True)
@@ -22,7 +25,7 @@ class Unit:
     fn: Callable
     ins: tuple[str, ...]
     outs: tuple[str, ...]
-    p: dict = field(default_factory=dict)
+    p: Mapping = field(default_factory=dict)
     free: tuple[str, ...] = ()
     dyn: Callable | None = None
 
@@ -34,6 +37,46 @@ class Spec:
     stream: str
     var: str | int
     value: float
+
+
+def _snapshot(value):
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _snapshot(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(map(_snapshot, value))
+    if callable(value) or isinstance(value, Number):
+        return value
+    if isinstance(value, jax.Array) or hasattr(value, "__array__"):
+        return jnp.array(value, copy=True)
+    return jax.tree.map(
+        lambda leaf: leaf if leaf is value else _snapshot(leaf),
+        value,
+        is_leaf=lambda leaf: isinstance(leaf, (Mapping, list)),
+    )
+
+
+@dataclass(frozen=True)
+class Flowsheet:
+    """Fixed flowsheet topology, models and default inputs (§ 4.3)."""
+
+    streams: Mapping[str, Stream]
+    units: tuple[Unit, ...]
+    specs: tuple[Spec, ...]
+    h: Callable
+
+    def __post_init__(self):
+        streams = {
+            name: Stream(*(jnp.array(x, dtype=jnp.float64, copy=True) for x in (s.T, s.P, s.n)))
+            for name, s in self.streams.items()
+        }
+        units = tuple(
+            replace(u, ins=tuple(u.ins), outs=tuple(u.outs), p=_snapshot(u.p), free=tuple(u.free))
+            for u in self.units
+        )
+        specs = tuple(replace(sp, value=_snapshot(sp.value)) for sp in self.specs)
+        object.__setattr__(self, "streams", MappingProxyType(streams))
+        object.__setattr__(self, "units", units)
+        object.__setattr__(self, "specs", specs)
 
 
 def _spec_value(s, var):
@@ -146,17 +189,103 @@ def solve_steady(streams, units, specs, h, p=None, **newton_kw):
     mol/s, Pa and W rows.
     """
     residual, u0, unpack, feeds = assemble(streams, units, specs, h)
-    p = p or {}
+    u, info = _solve_scaled(residual, u0, feeds, p or {}, **newton_kw)
+    S, fr = unpack(u, feeds)
+    return S, fr, info
+
+
+def _solve_scaled(residual, u0, feeds, p, **newton_kw):
     J0 = jax.jacfwd(residual)(u0, feeds, p)
     scale = 1.0 / jnp.maximum(jnp.max(jnp.abs(J0), axis=1), 1e-300)
-    # ponytail: scaling frozen at u0; recompute it per Newton step if a flowsheet moves far.
 
     def F(u, feeds, scale, p):
         return scale * residual(u, feeds, p)
 
-    u, info = newton(F, u0, (feeds, scale, p), **newton_kw)
-    S, fr = unpack(u, feeds)
-    return S, fr, info
+    return newton(F, u0, (feeds, scale, p), **newton_kw)
+
+
+def _real_array(value):
+    try:
+        array = jnp.asarray(value)
+    except (TypeError, ValueError):
+        return None
+    if jnp.issubdtype(array.dtype, jnp.floating) or jnp.issubdtype(array.dtype, jnp.integer):
+        return array
+    return None
+
+
+def _numeric_override(value, shape, label):
+    array = _real_array(value)
+    if array is None or array.shape != shape:
+        raise ValueError(f"{label} must be real numeric with shape {shape}")
+    return jnp.asarray(array, dtype=jnp.float64)
+
+
+def _stream_overrides(defaults, updates, label, ignore=()):
+    values = dict(defaults)
+    for name, stream in (updates or {}).items():
+        if name in ignore:
+            continue
+        if name not in defaults:
+            raise ValueError(f"unknown {label} stream {name!r}")
+        if not isinstance(stream, Stream):
+            raise TypeError(f"{label} stream {name!r} must be a Stream")
+        values[name] = Stream(
+            *(
+                _numeric_override(
+                    getattr(stream, key),
+                    getattr(defaults[name], key).shape,
+                    f"{label} {name}.{key}",
+                )
+                for key in ("T", "P", "n")
+            )
+        )
+    return values
+
+
+def _parameter_overrides(units, updates):
+    values = {}
+    for name, params in (updates or {}).items():
+        if name not in units:
+            raise ValueError(f"unknown unit {name!r}")
+        unit = units[name]
+        for key, value in params.items():
+            label = f"parameter {name}.{key}"
+            if key not in unit.p:
+                raise ValueError(f"unknown {label}")
+            if key in unit.free:
+                raise ValueError(f"cannot override free {label}")
+            default = _real_array(unit.p[key])
+            if default is None:
+                raise ValueError(f"cannot override static {label}")
+            values.setdefault(name, {})[key] = _numeric_override(value, default.shape, label)
+    return values
+
+
+def prepare_steady(plant, **newton_kw):
+    """Assemble a Flowsheet once and return a reusable steady solver (§ 4.3)."""
+    residual, u0, unpack, default_feeds = assemble(plant.streams, plant.units, plant.specs, plant.h)
+    default_guess = {name: s for name, s in plant.streams.items() if name not in default_feeds}
+    _, default_free = unpack(u0)
+    units = {unit.name: unit for unit in plant.units}
+
+    @jax.jit
+    def steady_kernel(u, feeds, p):
+        return _solve_scaled(residual, u, feeds, p, **newton_kw)
+
+    def solve(feeds=None, *, p=None, guess=None):
+        """Solve with optional feed, parameter and produced-stream guess overrides."""
+        feeds = _stream_overrides(default_feeds, feeds, "feed")
+        p = _parameter_overrides(units, p)
+        u = u0
+        if guess:
+            streams = _stream_overrides(default_guess, guess, "guess", ignore=default_feeds)
+            u, _ = ravel_pytree((streams, default_free))
+        u, info = steady_kernel(u, feeds, p)
+        streams, free = unpack(u, feeds)
+        return streams, free, info
+
+    return solve
 
 
 def solve_sequential(streams, units, specs, h, tears, *, wegstein=True, tol=1e-10,
