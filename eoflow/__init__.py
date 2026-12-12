@@ -9,7 +9,16 @@ from eoflow.bdf import BDFResult, bdf
 from eoflow.components import Components, components
 from eoflow.estimate import LMInfo, fisher_ci, implicit_jacobian, levenberg_marquardt, steady_grad
 from eoflow.flash import FlashResult, flash_pt
-from eoflow.flowsheet import Flowsheet, Spec, Unit, assemble, prepare_steady, solve_steady
+from eoflow.flowsheet import (
+    Flowsheet,
+    Spec,
+    Unit,
+    assemble,
+    assemble_dynamic,
+    prepare_steady,
+    solve_sequential,
+    solve_steady,
+)
 from eoflow.newton import NewtonInfo, consistent_init, newton
 from eoflow.thermo import cp_ig, h_ig, pr_ab, pr_h, pr_lnphi
 from eoflow.units import (
@@ -35,6 +44,7 @@ __all__ = [
     "Stream",
     "Unit",
     "assemble",
+    "assemble_dynamic",
     "bdf",
     "components",
     "consistent_init",
@@ -56,6 +66,7 @@ __all__ = [
     "pr_model",
     "prepare_steady",
     "separator",
+    "solve_sequential",
     "solve_steady",
     "splitter",
     "steady_grad",

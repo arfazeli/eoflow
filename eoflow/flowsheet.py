@@ -111,7 +111,14 @@ def _ports(units):
 
 def _check(streams, units, specs):
     """Structural checks (§ 4.3); returns {stream: producing unit name}."""
+    names = set()
     for u in units:
+        if u.name in names:
+            raise ValueError(f"duplicate unit name {u.name!r}")
+        names.add(u.name)
+        if len(set(u.free)) != len(u.free):
+            raise ValueError(f"unit {u.name!r}: duplicate free keys {u.free}")
+        _require_mapping(u.p, f"parameters for unit {u.name!r}")
         for s in (*u.ins, *u.outs):
             if s not in streams:
                 raise ValueError(f"unit {u.name!r}: unknown stream {s!r}")
@@ -221,9 +228,18 @@ def _numeric_override(value, shape, label):
     return jnp.asarray(array, dtype=jnp.float64)
 
 
-def _stream_overrides(defaults, updates, label, ignore=()):
+def _require_mapping(value, label):
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{label} must be a mapping")
+    return value
+
+
+def _stream_overrides(defaults, updates, label, ignore=(), *, exact=False):
+    if updates is None and not exact:
+        return dict(defaults)
+    _require_mapping(updates, f"{label} streams")
     values = dict(defaults)
-    for name, stream in (updates or {}).items():
+    for name, stream in updates.items():
         if name in ignore:
             continue
         if name not in defaults:
@@ -234,22 +250,26 @@ def _stream_overrides(defaults, updates, label, ignore=()):
             *(
                 _numeric_override(
                     getattr(stream, key),
-                    getattr(defaults[name], key).shape,
+                    jnp.shape(getattr(defaults[name], key)),
                     f"{label} {name}.{key}",
                 )
                 for key in ("T", "P", "n")
             )
         )
+    if exact and (missing := defaults.keys() - updates.keys()):
+        raise ValueError(f"missing {label} streams {sorted(missing)}")
     return values
 
 
-def _parameter_overrides(units, updates):
-    values = {}
-    for name, params in (updates or {}).items():
+def _parameter_overrides(units, updates, *, layout=None):
+    values = {name: dict(params) for name, params in (layout or {}).items()}
+    if updates is None:
+        return values
+    for name, params in _require_mapping(updates, "parameter overrides").items():
         if name not in units:
             raise ValueError(f"unknown unit {name!r}")
         unit = units[name]
-        for key, value in params.items():
+        for key, value in _require_mapping(params, f"parameters for unit {name!r}").items():
             label = f"parameter {name}.{key}"
             if key not in unit.p:
                 raise ValueError(f"unknown {label}")
@@ -258,6 +278,8 @@ def _parameter_overrides(units, updates):
             default = _real_array(unit.p[key])
             if default is None:
                 raise ValueError(f"cannot override static {label}")
+            if layout is not None and key not in layout.get(name, {}):
+                raise ValueError(f"undeclared {label}")
             values.setdefault(name, {})[key] = _numeric_override(value, default.shape, label)
     return values
 
@@ -278,7 +300,7 @@ def prepare_steady(plant, **newton_kw):
         feeds = _stream_overrides(default_feeds, feeds, "feed")
         p = _parameter_overrides(units, p)
         u = u0
-        if guess:
+        if guess is not None:
             streams = _stream_overrides(default_guess, guess, "guess", ignore=default_feeds)
             u, _ = ravel_pytree((streams, default_free))
         u, info = steady_kernel(u, feeds, p)
@@ -288,18 +310,20 @@ def prepare_steady(plant, **newton_kw):
     return solve
 
 
-def solve_sequential(streams, units, specs, h, tears, *, wegstein=True, tol=1e-10,
+def solve_sequential(streams, units, specs, h, tears, *, p=None, wegstein=True, tol=1e-10,
                      max_iter=500, q_bounds=(-5.0, 0.0), **newton_kw):  # fmt: skip
     """Sequential-modular solve with tear streams (§ 4.4).
 
     Units are evaluated in the listed order, each solved for its outlets (and free keys) by
     Newton on its own residual plus the specs on its outlets. `tears` are stream names whose
-    values are iterated by direct substitution or Wegstein (bounded q, per element). Returns
+    values are iterated by direct substitution or Wegstein (bounded q, per element). `p`
+    overrides named non-free numeric unit parameters as in `prepare_steady`. Returns
     (streams, free, info) with info = {converged, passes, unit_newton_iters, history}, history
     the max relative tear change per pass.
     """
-    units = tuple(units)
+    units, specs = tuple(units), tuple(specs)
     producer = _check(streams, units, specs)
+    p = _parameter_overrides({u.name: u for u in units}, p)
     known = {k for k in streams if k not in producer} | set(tears)
     for u in units:
         late = [k for k in u.ins if k not in known]
@@ -315,10 +339,10 @@ def solve_sequential(streams, units, specs, h, tears, *, wegstein=True, tol=1e-1
         sp = tuple(x for x in specs if x.stream in u.outs)
         _, unravel = ravel_pytree((tuple(S[k] for k in u.outs), fr[u.name]))
 
-        def F(x, ins, u=u, sp=sp, unravel=unravel):
+        def F(x, ins, p, u=u, sp=sp, unravel=unravel):
             outs, free = unravel(x)
             Sl = dict(zip(u.outs, outs))
-            return jnp.concatenate([u.fn(ins, outs, {**u.p, **free}, h),
+            return jnp.concatenate([u.fn(ins, outs, {**u.p, **p, **free}, h),
                                     *_spec_residuals(sp, Sl)])  # fmt: skip
 
         local.append((u, F, unravel))
@@ -327,7 +351,7 @@ def solve_sequential(streams, units, specs, h, tears, *, wegstein=True, tol=1e-1
         it = 0
         for u, F, unravel in local:
             x0, _ = ravel_pytree((tuple(S[k] for k in u.outs), fr[u.name]))
-            x, info = newton(F, x0, (tuple(S[k] for k in u.ins),), **newton_kw)
+            x, info = newton(F, x0, (tuple(S[k] for k in u.ins), p.get(u.name, {})), **newton_kw)
             if not bool(info.converged):
                 raise RuntimeError(f"unit {u.name!r}: local Newton did not converge")
             outs, fr[u.name] = unravel(x)
@@ -364,41 +388,56 @@ def solve_sequential(streams, units, specs, h, tears, *, wegstein=True, tol=1e-1
     return S, fr, info
 
 
-def assemble_dynamic(streams, units, specs, h, holdups):
+def assemble_dynamic(streams, units, specs, h, holdups, *, p=None):
     """Map a flowsheet with holdup units to a semi-explicit index-1 DAE (§ 2.1, § 4.5).
 
     `holdups` maps the names of units with `dyn` to their initial holdups. Returns
-    `(rhs(t, y, p), y0, n_diff, unpack(y, p), pack(feeds))`: y = [holdups; algebraic unknowns
-    of § 4.3], p the raveled feeds. Holdup units use `dyn(ins, outs, p, h, M) -> (dM/dt, g)`
-    in place of their steady residual; the rest is § 4.3 unchanged.
+    `(rhs(t, y, p), y0, n_diff, unpack(y, p), pack(feeds, p=None))`. The assembly keyword
+    `p` declares numeric unit parameter defaults to include in the packed input alongside
+    feeds. Holdup units use `dyn(ins, outs, p, h, M) -> (dM/dt, g)` in place of their steady
+    residual.
     """
     units, specs = tuple(units), tuple(specs)
-    dyn = [u for u in units if u.dyn is not None]
-    if sorted(u.name for u in dyn) != sorted(holdups):
-        raise ValueError(f"holdups {sorted(holdups)} do not match units with dyn "
-                         f"{sorted(u.name for u in dyn)}")  # fmt: skip
-    _, z0, unpack_z, feeds = assemble(streams, units, specs, h)
+    dyn = {u.name for u in units if u.dyn is not None}
+    if _require_mapping(holdups, "holdups").keys() != dyn:
+        raise ValueError(f"holdups {list(holdups)} do not match units with dyn {sorted(dyn)}")
+    _, z0, unpack_z, default_feeds = assemble(streams, units, specs, h)
+    by_name = {u.name: u for u in units}
+    default_p = _parameter_overrides(by_name, p)
+    default_feeds = _stream_overrides(default_feeds, default_feeds, "feed")
     M0, unravel_M = ravel_pytree({k: jnp.asarray(v, jnp.float64) for k, v in holdups.items()})
-    _, unravel_f = ravel_pytree(feeds)
+    # Without declared parameters the empty mapping contributes no packed leaves.
+    _, unravel_inputs = ravel_pytree((default_feeds, default_p))
     n_diff = M0.size
 
-    def unpack(y, p):
-        S, fr = unpack_z(y[n_diff:], unravel_f(p))
+    def pack(feeds, p=None):
+        feeds = _stream_overrides(default_feeds, feeds, "feed", exact=True)
+        params = _parameter_overrides(by_name, p, layout=default_p)
+        return ravel_pytree((feeds, params))[0]
+
+    def unpack_state(y, feeds):
+        S, fr = unpack_z(y[n_diff:], feeds)
         return S, fr, unravel_M(y[:n_diff])
 
+    def unpack(y, p):
+        feeds, _ = unravel_inputs(p)
+        return unpack_state(y, feeds)
+
     def rhs(t, y, p):
-        S, fr, M = unpack(y, p)
+        feeds, params = unravel_inputs(p)
+        S, fr, M = unpack_state(y, feeds)
         dM, g = {}, []
         for u in units:
+            args = _args(u, S, fr, params)
             if u.dyn is None:
-                g.append(u.fn(*_args(u, S, fr), h))
+                g.append(u.fn(*args, h))
             else:
-                dM[u.name], gu = u.dyn(*_args(u, S, fr), h, M[u.name])
+                dM[u.name], gu = u.dyn(*args, h, M[u.name])
                 g.append(gu)
         dMv, _ = ravel_pytree(dM)
         return jnp.concatenate([dMv, *g, *_spec_residuals(specs, S)])
 
-    return rhs, jnp.concatenate([M0, z0]), n_diff, unpack, lambda f: ravel_pytree(f)[0]
+    return rhs, jnp.concatenate([M0, z0]), n_diff, unpack, pack
 
 
 def to_mermaid(units, streams=None, labels=None, fmt=".3g", unit="", scale=1.0):
