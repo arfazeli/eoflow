@@ -20,7 +20,7 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 ### 2.2 Newton
 
 - Weighted norm: `‖v‖_w = sqrt(mean((v_i / (atol + rtol·|u_i|))²))`, with `u` the current iterate. The integrator uses the same norm.
-- Converged when the full (undamped) Newton step satisfies `‖δ‖_w ≤ 1` and the residual is finite. Return `u + δ`. With a reused Jacobian the remaining error is about `θ/(1−θ)·‖δ‖_w`, so results meet the tolerance, not machine precision.
+- Converged when the full (undamped) Newton step satisfies `‖δ‖_w ≤ 1`; return `u + δ`. The residual at the returned point must also be finite, else `converged = False` (a final step can land on a non-finite residual, e.g. a failed flash in a unit, without a line search). With a reused Jacobian the remaining error is about `θ/(1−θ)·‖δ‖_w`, so results meet the tolerance, not machine precision.
 - Step: `J δ = −F(u)`, with `J = jacfwd(F)` factored by dense LU (`jax.scipy.linalg.lu_factor` / `lu_solve`).
 - Damping (fresh Jacobian only): backtracking `λ = 1, 1/2, 1/4, …`. Accept when `F(u + λδ)` is finite and `‖F(u+λδ)‖₂ ≤ (1 − 1e-4 λ)‖F(u)‖₂`. If `λ < lam_min` (default 1e-4), stop with `converged = False`.
 - Reuse (`reuse_jac=True`): keep the LU while the contraction `θ = ‖δ_k‖_w / ‖δ_{k−1}‖_w ≤ theta_max` (default 0.1) and the full step from the stale LU passes the decrease test. Otherwise refresh J, refactor, recompute δ, then damp. No damping with a stale Jacobian.
