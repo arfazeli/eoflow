@@ -37,7 +37,9 @@ def pr_model(comps, kij=None):
     def h(s):
         z = s.z
         r = flash_pt(s.T, s.P, z, comps, kij)
-        return s.F * flash_h(s.T, s.P, z, r, comps, kij)
+        H = s.F * flash_h(s.T, s.P, z, r, comps, kij)
+        # A failed flash gives NaN so an outer solve rejects the point; zero flow stays 0 (§ 4.1).
+        return jnp.where(r.converged | (s.F == 0), H, jnp.nan)
 
     return h
 
@@ -93,13 +95,14 @@ def flash_drum(ins, outs, p, h):
     """Vapour-liquid drum: outs = (vapour, liquid) at drum T and P = P_in - dP, duty Q (§ 4.2).
 
     The split is flash_pt of the feed at the vapour outlet's T and P, so one-phase feeds give
-    a zero-flow outlet instead of an infeasible equilibrium equation.
+    a zero-flow outlet instead of an infeasible equilibrium equation. A failed flash makes the
+    flow rows NaN, so an outer Newton or optimizer rejects the point.
     """
     (i,), (v, liq) = ins, outs
     r = flash_pt(v.T, v.P, i.z, p["comps"], p.get("kij"))
+    flows = jnp.concatenate([v.n - i.F * r.beta * r.y, liq.n - i.F * (1.0 - r.beta) * r.x])
     return jnp.concatenate([
-        v.n - i.F * r.beta * r.y,
-        liq.n - i.F * (1.0 - r.beta) * r.x,
+        jnp.where(r.converged | (i.F == 0), flows, jnp.nan),
         jnp.stack([liq.T - v.T, v.P - i.P + p.get("dP", 0.0), liq.P - v.P,
                    h(v) + h(liq) - h(i) - p["Q"]]),
     ])  # fmt: skip
