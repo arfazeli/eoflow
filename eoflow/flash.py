@@ -167,7 +167,7 @@ def flash_pt(T, P, z, comps, kij=None):
     unstable = jnp.minimum(tm_v, tm_l) < -TM_TOL
     K0 = jnp.where(pos, jnp.where(tm_v < tm_l, w_v / zs, zs / jnp.where(pos, w_l, 1.0)), 1.0)
 
-    beta2, x2, y2, two, conv2 = lax.cond(
+    beta2, x2, y2, two, _ = lax.cond(
         unstable,
         lambda: _two_phase(T, P, z, K0, comps, kij),
         lambda: (jnp.asarray(0.0), z, z, jnp.array(False), jnp.array(True)),
@@ -185,7 +185,9 @@ def flash_pt(T, P, z, comps, kij=None):
         jnp.where(two, x2, z),
         jnp.where(two, y2, z),
         two,
-        jnp.where(unstable, conv2, finite),
+        # Unstable without an accepted split (inner Newton failed or beta outside (0, 1)): the
+        # one-phase values above are a fallback, not a solution (§ 3.3).
+        jnp.where(unstable, two, finite),
     )
 
 

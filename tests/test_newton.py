@@ -124,3 +124,20 @@ def test_consistent_init_ode_unchanged():
     pb = PROBLEMS["hires"]
     y, info = consistent_init(pb.rhs, pb.t0, pb.y0, pb.p, pb.n_diff)
     assert info.converged and np.array_equal(np.asarray(y), np.asarray(pb.y0))
+
+
+def test_converged_step_onto_nonfinite_residual_reports_failure():
+    """A final step within tolerance must not land on a non-finite residual (§ 2.2).
+
+    F is finite left of a boundary just below the root, NaN beyond it (as a unit residual is
+    after a failed flash). From u0 one step short of the root, the step meets ||d||_w <= 1, so
+    Newton stops there without a line search; the returned point must not count as converged.
+    """
+
+    def F(u):
+        return jnp.where(u > 1.0 - 1e-12, jnp.nan, u - 1.0)
+
+    for reuse in (True, False):
+        u, info = newton(F, jnp.array([1.0 - 1e-11]), reuse_jac=reuse)
+        assert not bool(jnp.all(jnp.isfinite(F(u)))), "test premise: the step lands past it"
+        assert not bool(info.converged)

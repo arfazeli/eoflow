@@ -105,7 +105,11 @@ def newton(
     lu0 = (jnp.eye(n), jnp.arange(n, dtype=jnp.int32))
     s0 = (u0, lu0, jnp.array(False), jnp.inf, 0, 0, jnp.array(False), jnp.array(False))
     u, _, _, _, k, nj, conv, _ = lax.while_loop(cond, body, s0)
-    return u, NewtonInfo(conv, jnp.asarray(k), jnp.asarray(nj), jnp.linalg.norm(res(u)))
+    # A final step within tolerance is taken without a residual check; converged also needs a
+    # finite residual at the returned point (§ 2.2), e.g. not on a failed flash.
+    f = res(u)
+    conv = conv & jnp.all(jnp.isfinite(f))
+    return u, NewtonInfo(conv, jnp.asarray(k), jnp.asarray(nj), jnp.linalg.norm(f))
 
 
 def consistent_init(rhs, t0, y0, p, n_diff, **newton_kw):

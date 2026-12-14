@@ -1,14 +1,17 @@
 """PT flash (docs/SPEC.md § 3.3) vs thermo's FlashVL and vs the equilibrium conditions."""
 
 import itertools
+from contextlib import contextmanager
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import eoflow.flash as flash_mod
 from eoflow.components import components
 from eoflow.flash import flash_pt, rachford_rice
+from eoflow.newton import NewtonInfo
 from eoflow.thermo import R, pr_lnphi
 
 thermo = pytest.importorskip("thermo")
@@ -190,3 +193,63 @@ def test_kij_and_reverse_mode_derivatives():
     np.testing.assert_allclose(jax.grad(f)(0.0), (f(h) - f(-h)) / (2 * h), rtol=1e-6)
     g = lambda T: flash_pt(T, P, Z_HC, HC).beta
     np.testing.assert_allclose(jax.grad(g)(T), (g(T + 0.03) - g(T - 0.03)) / 0.06, rtol=1e-6)
+
+
+# --- Failed flashes (§ 3.3): test doubles for the inner two-phase Newton ----------------------
+
+
+def _info(converged):
+    zero = jnp.asarray(0)
+    return NewtonInfo(jnp.array(converged), zero, zero, jnp.asarray(0.0))
+
+
+def split_outside_unit_interval(F, u0, args):
+    """Inner Newton 'converges' to a nonphysical split, beta = 1.3 (as a negative-flash root)."""
+    return u0.at[-1].set(1.3), _info(True)
+
+
+def inner_newton_fails(F, u0, args):
+    """Inner Newton stops unconverged at the substitution estimate (0 < beta < 1)."""
+    return u0, _info(False)
+
+
+@contextmanager
+def forced_two_phase(fake):
+    """Replace the inner two-phase solve of flash_pt by `fake`. flash_pt is jitted and the double
+    is only seen at trace time, so JAX caches are cleared on entry (no reuse of an earlier
+    compile) and on exit (the patched trace does not leak into later tests)."""
+    real = flash_mod._solve
+    jax.clear_caches()
+    flash_mod._solve = fake
+    try:
+        yield
+    finally:
+        flash_mod._solve = real
+        jax.clear_caches()
+
+
+@pytest.mark.parametrize("fake", [split_outside_unit_interval, inner_newton_fails])
+def test_failed_split_reports_failure(fake):
+    """Unstable feed (300 K, 20 bar) without an accepted split: not converged, not two-phase."""
+    T, P = 300.0, 2e6
+    before = flash_pt(T, P, Z_HC, HC)  # compiled with the real solve
+    assert bool(before.two_phase) and bool(before.converged)
+    with forced_two_phase(fake):
+        r = flash_pt(T, P, Z_HC, HC)
+        assert not bool(r.converged) and not bool(r.two_phase)
+        for T1, P1 in ((400.0, 1e5), (150.0, 5e6)):  # stable feeds never reach the double
+            one = flash_pt(T1, P1, Z_HC, HC)
+            assert bool(one.converged) and not bool(one.two_phase)
+    after = flash_pt(T, P, Z_HC, HC)  # no leak of the patched trace
+    assert bool(after.converged) and float(after.beta) == float(before.beta)
+
+
+def test_stable_and_two_phase_status():
+    """Genuine one-phase feeds (vapour, liquid) and a two-phase feed report convergence."""
+    for T, P, beta in ((400.0, 1e5, 1.0), (150.0, 5e6, 0.0)):
+        r = flash_pt(T, P, Z_HC, HC)
+        assert bool(r.converged) and not bool(r.two_phase) and float(r.beta) == beta
+        np.testing.assert_array_equal(r.x, Z_HC)
+    r = flash_pt(300.0, 2e6, Z_HC, HC)
+    assert bool(r.converged) and bool(r.two_phase) and 0.0 < float(r.beta) < 1.0
+    check_equilibrium(r, 300.0, 2e6, Z_HC, HC)

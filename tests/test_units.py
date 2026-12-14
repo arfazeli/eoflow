@@ -8,6 +8,7 @@ from jax.flatten_util import ravel_pytree
 from scipy.optimize import brentq
 
 from eoflow.components import components
+from eoflow.flowsheet import Spec, Unit, solve_steady
 from eoflow.newton import newton
 from eoflow.units import (
     Stream,
@@ -20,6 +21,7 @@ from eoflow.units import (
     separator,
     splitter,
 )
+from tests.test_flash import forced_two_phase, inner_newton_fails, split_outside_unit_interval
 
 HC = components("CH4", "C2H6", "C3H8", "nC4H10")
 PR = pr_model(HC)
@@ -187,3 +189,51 @@ def test_flash_drum_jacobian_vs_fd():
     err = float(jnp.max(jnp.abs(J - J_fd) / (jnp.abs(J_fd) + 1.0)))
     print(f"drum Jacobian vs central FD: {err:.1e}")
     assert err < 1e-6
+
+
+FAKES = [split_outside_unit_interval, inner_newton_fails]
+
+
+def drum_residual(T, P):
+    """flash_drum residual, feed and both outlets at T, P. Ideal-gas enthalpy, so only the drum's
+    own use of the flash is under test (§ 4.2)."""
+    i = S(T, P, [0.4, 0.2, 0.2, 0.2])
+    outs = (S(T, P, [0.3, 0.1, 0.05, 0.02]), S(T, P, [0.1, 0.1, 0.15, 0.18]))
+    return flash_drum((i,), outs, {"Q": 0.0, "comps": HC}, ideal_gas_model(HC))
+
+
+@pytest.mark.parametrize("fake", FAKES)
+def test_failed_flash_propagates_to_drum_and_enthalpy(fake):
+    """A failed flash gives a non-finite drum residual and enthalpy, which Newton's finite check
+    rejects (§ 2.2, § 4.2); stable feeds and zero-flow streams are unaffected."""
+    two = S(300.0, 2e6, [0.4, 0.2, 0.2, 0.2])  # unstable at 300 K, 20 bar
+    assert bool(jnp.isfinite(PR(two))) and bool(jnp.all(jnp.isfinite(drum_residual(300.0, 2e6))))
+    with forced_two_phase(fake):
+        assert not bool(jnp.isfinite(PR(two)))
+        r = drum_residual(300.0, 2e6)
+        assert bool(jnp.all(jnp.isnan(r[:8]))) and bool(jnp.all(jnp.isfinite(r[8:])))
+        for T, P in ((400.0, 1e5), (150.0, 5e6)):  # stable vapour, stable liquid
+            assert bool(jnp.isfinite(PR(S(T, P, [0.4, 0.2, 0.2, 0.2]))))
+            assert bool(jnp.all(jnp.isfinite(drum_residual(T, P))))
+        # zero flow: placeholder composition (unstable here) is not flashed into the result
+        assert float(PR(S(300.0, 2e6, [0.0, 0.0, 0.0, 0.0]))) == 0.0
+
+
+@pytest.mark.slow  # compiles Newton through the PR flash, twice
+@pytest.mark.parametrize("fake", FAKES)
+def test_solve_steady_rejects_failed_flash(fake):
+    """A drum cooled to 250 K at 20 bar converges; with a persistent flash failure it must not."""
+    f = S(300.0, 2e6, [0.4, 0.2, 0.2, 0.2])
+    streams = {
+        "feed": f,
+        "vap": S(250.0, 2e6, [0.35, 0.1, 0.05, 0.02]),
+        "liq": S(250.0, 2e6, [0.05, 0.1, 0.15, 0.18]),
+    }
+    units = [Unit("D", flash_drum, ("feed",), ("vap", "liq"), {"Q": -1e5, "comps": HC}, ("Q",))]
+    specs = [Spec("vap", "T", 250.0)]
+    S_, _, info = solve_steady(streams, units, specs, PR)
+    assert bool(info.converged) and 0.0 < float(S_["vap"].F / f.F) < 1.0
+    with forced_two_phase(fake):
+        S_, _, info = solve_steady(streams, units, specs, PR)
+    print(f"{fake.__name__}: converged {bool(info.converged)}, {int(info.n_iter)} it")
+    assert not bool(info.converged)
