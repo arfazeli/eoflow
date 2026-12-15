@@ -59,7 +59,7 @@ class Problem:
         Newton from the last state, then from the base state, then by continuation from the
         base state along the segment to x (`ok` is False if all fail).
         """
-        x = np.asarray(x, float)
+        x = np.array(x, float)  # a copy: the cache key must not alias the caller's array
         key, val = self._cache
         if key is not None and np.array_equal(key, x):
             return val

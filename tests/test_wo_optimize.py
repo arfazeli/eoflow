@@ -44,6 +44,14 @@ def test_fp_gradient_vs_independent_fd(problem):
     assert err < 1e-6
 
 
+def test_cache_does_not_alias_the_callers_array(problem):
+    x = np.array(opt.X_BASE)
+    problem.evaluate(x)
+    x[3] += 1.0  # same array, new feed: must be re-solved, not served from the cache
+    _, _, fp, _ = problem.evaluate(x)
+    assert abs(fp - fp_ref(x)[0]) < 1e-10 * fp
+
+
 def test_every_start_reaches_the_published_optimum(problem, runs):
     for x0, (x, roi, res) in zip(STARTS, runs):
         _, _, fp, _ = problem.evaluate(x)
