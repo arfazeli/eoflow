@@ -5,6 +5,7 @@ import jax
 # float64 must be enabled before the submodules create arrays (docs/SPEC.md § 1).
 jax.config.update("jax_enable_x64", True)
 
+from eoflow import sabatier
 from eoflow.bdf import BDFResult, bdf
 from eoflow.components import Components, components
 from eoflow.estimate import LMInfo, fisher_ci, implicit_jacobian, levenberg_marquardt, steady_grad
@@ -65,6 +66,7 @@ __all__ = [
     "pr_lnphi",
     "pr_model",
     "prepare_steady",
+    "sabatier",
     "separator",
     "solve_sequential",
     "solve_steady",

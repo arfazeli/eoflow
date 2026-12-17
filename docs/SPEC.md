@@ -204,3 +204,36 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
   - five starts spread over the S52 box all reach ROI $121.1088\,\%$ (published 121.1, within 0.05; above the 121.03 local optimum of the second publication) in 20–29 iterations, with S52 feasibility, and the same scale-free ratios $(T, \eta, F_A/V, F_B/V)$ as `X_OPT` to $10^{-3}$ (measured $3 \times 10^{-7}$) and a KKT residual $\le 10^{-5}$ (measured $\le 5 \times 10^{-7}$);
   - scaled to $F_P = 4.763$, the optimum equals `X_OPT` pointwise to $10^{-3}$ (measured $2.7 \times 10^{-7}$).
 - Limit: from $(0.1, 6.0, 0.5, 30, 40)$ (ROI $-129\,\%$) the first SLSQP step jumps to $\eta = 1$, $F_P < 0$ and the run fails (status 8); it is not among the tested starts. The solve is from a feasible warm start, not a global search.
+
+## 6 Sabatier reactor
+
+Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py`. Assumptions are marked **[A]**.
+
+### 6.1 Species, reactions, signs
+
+- Species order `SPECIES = (CO2, H2, CO, H2O, CH4)`.
+- Reactions in the XF89 (reforming) direction; $R_j > 0$ left to right, so methanation gives $R_j < 0$:
+  I $\mathrm{CH_4 + H_2O \rightleftharpoons CO + 3H_2}$, II $\mathrm{CO + H_2O \rightleftharpoons CO_2 + H_2}$, III $\mathrm{CH_4 + 2H_2O \rightleftharpoons CO_2 + 4H_2}$.
+- `NU[i, j]`: species by reaction, negative for reactants; it conserves C, H and O exactly (tested against the atom counts of § 3.1).
+- `DH_RXN` $= (206.1, -41.2, 164.9)$ kJ/mol, constant at 298 K **[A]** (within 0.3 kJ/mol of the ideal-gas heats of formation in `chemicals`).
+
+### 6.2 Kinetics
+
+- Partial pressures enter in Pa and are converted to bar inside `rates`; rates are per kg of fresh catalyst in mol/(kg s). The activity of § 6.3 and the effectiveness factors of § 6.4 multiply them in the balance equations.
+- $\mathrm{DEN} = 1 + K_\mathrm{CO} p_\mathrm{CO} + K_\mathrm{H_2} p_\mathrm{H_2} + K_\mathrm{CH_4} p_\mathrm{CH_4} + K_\mathrm{H_2O} p_\mathrm{H_2O}/p_\mathrm{H_2}$
+- $R_\mathrm{I} = \dfrac{k_\mathrm{I}}{p_\mathrm{H_2}^{2.5}} \dfrac{p_\mathrm{CH_4} p_\mathrm{H_2O} - p_\mathrm{H_2}^3 p_\mathrm{CO}/K_\mathrm{I}}{\mathrm{DEN}^2}$, $R_\mathrm{II} = \dfrac{k_\mathrm{II}}{p_\mathrm{H_2}} \dfrac{p_\mathrm{CO} p_\mathrm{H_2O} - p_\mathrm{H_2} p_\mathrm{CO_2}/K_\mathrm{II}}{\mathrm{DEN}^2}$, $R_\mathrm{III} = \dfrac{k_\mathrm{III}}{p_\mathrm{H_2}^{3.5}} \dfrac{p_\mathrm{CH_4} p_\mathrm{H_2O}^2 - p_\mathrm{H_2}^4 p_\mathrm{CO_2}/K_\mathrm{III}}{\mathrm{DEN}^2}$
+- $k_j = 2.246\, A_j e^{-E_j/RT}$ (2.246 converts XF89's reference catalyst to fresh catalyst), $A = (4.225 \times 10^{15}, 1.955 \times 10^{6}, 1.020 \times 10^{15})$ kmol bar$^{0.5}$/(kg h) for I and III and kmol/(kg h bar) for II, $E = (240.1, 67.13, 243.9)$ kJ/mol.
+- $K_i = B_i e^{-\Delta H_i/RT}$: $B = (8.23 \times 10^{-5}, 6.12 \times 10^{-9}, 6.65 \times 10^{-4})$ bar$^{-1}$ for CO, H2, CH4 and $1.77 \times 10^5$ for H2O; $\Delta H = (-70.65, -82.90, -38.28, 88.68)$ kJ/mol.
+- $K_\mathrm{I} = 1.198 \times 10^{13} e^{-26830/T}$ bar$^2$, $K_\mathrm{II} = 1.767 \times 10^{-2} e^{4400/T}$, $K_\mathrm{III} = K_\mathrm{I} K_\mathrm{II}$. Against ideal-gas Gibbs energies from `thermo`/`chemicals` they are within 5 % at 700–900 K and drift to about 60 % at 500 K, where methanation is far from equilibrium.
+- $p_\mathrm{H_2} \to 0$ is singular. No clamping: NaN signals a failed step (§ 2.3).
+- Checks: rates vanish at an equilibrium composition to $10^{-12}$ relative; the XF89 expressions in their own units agree to $10^{-12}$; the autodiff Jacobian in $(T, p)$ agrees with central differences to $10^{-6}$.
+
+### 6.3 Deactivation
+
+- $da/dt = -r_d a$, $r_d = k_d\, p_\mathrm{CH_4}/p_\mathrm{H_2}$, $k_d = k_{d0} e^{-E_d/RT}$, $k_{d0} = 2.35 \times 10^{8}$ min$^{-1}$, $E_d = 178$ kJ/mol. Sun17 prints $2.35 \times 10^{-8}$, which gives no deactivation at all and contradicts its own Fig. 3d; the exponent sign is taken as a typo **[A]**.
+
+### 6.4 Effectiveness factors (Sun17 Eq. 16)
+
+- $\eta = \dfrac{3}{\phi}\left(\dfrac{1}{\tanh\phi} - \dfrac{1}{\phi}\right)$ for an isothermal sphere with a first-order reaction. Below $\phi = 0.1$ the closed form loses digits to cancellation, so the Taylor series $1 - \phi^2/15 + 2\phi^4/315 - \phi^6/1575 + 2\phi^8/31185$ is used; it is finite and differentiable at 0.
+- $\phi_j = \sqrt{\hat k_j d_p^2 / (4 D_m)}$ with $\hat k_\mathrm{I} = k_\mathrm{I} \rho_s (1-\varepsilon) / (\sqrt{P_f}\, \rho_g \varepsilon)$, $\hat k_\mathrm{II} = k_\mathrm{II} \rho_s (1-\varepsilon) P_f / (\rho_g \varepsilon)$, $\hat k_\mathrm{III}$ as $\hat k_\mathrm{I}$; $P_f$ in bar, $\rho_g = P/RT$ in mol/m$^3$.
+- Checks: $\eta$ against a `solve_bvp` solution of the sphere diffusion-reaction problem at $\phi = 0.05, 0.3, 2, 10$ to $10^{-6}$; continuity at the series switch to $10^{-13}$; $d\eta/d\phi$ against central differences.
