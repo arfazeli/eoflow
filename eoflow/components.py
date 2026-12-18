@@ -1,5 +1,6 @@
 """Pure-component constants (docs/SPEC.md § 3.1). SI units (§ 1)."""
 
+import math
 from dataclasses import dataclass
 from functools import partial
 
@@ -54,8 +55,52 @@ class Components:
     atoms: jax.Array  # (n, 4), counts of ELEMENTS
 
 
-def components(*names):
-    """Components for `names`, in that order. Unknown names raise KeyError."""
-    rows = [_DATA[n] for n in names]
+@dataclass(frozen=True)
+class Component:
+    """A user component record, in SI units (§ 3.1): the same fields as a built-in table row.
+
+    `cp` holds the five Cp/R coefficients a0..a4; `atoms` the counts of C, H, O, N (zeros for a
+    component made of other elements, such as argon).
+    """
+
+    name: str
+    M: float
+    Tc: float
+    Pc: float
+    omega: float
+    Hf: float
+    cp: tuple[float, ...]
+    atoms: tuple[int, ...] = (0, 0, 0, 0)
+
+
+def _record(c):
+    row = (c.M, c.Tc, c.Pc, c.omega, c.Hf, tuple(c.cp), tuple(c.atoms))
+    try:
+        finite = all(math.isfinite(float(x)) for x in (*row[:5], *row[5]))
+    except (TypeError, ValueError):
+        finite = False
+    if not finite:
+        raise ValueError(f"component {c.name!r}: M, Tc, Pc, omega, Hf and cp must be finite")
+    if min(c.M, c.Tc, c.Pc) <= 0:
+        raise ValueError(f"component {c.name!r}: M, Tc and Pc must be positive")
+    if len(row[5]) != 5:
+        raise ValueError(f"component {c.name!r}: cp needs 5 coefficients a0..a4")
+    if len(row[6]) != len(ELEMENTS) or any(
+        not isinstance(a, int) or isinstance(a, bool) or a < 0 for a in row[6]
+    ):
+        raise ValueError(f"component {c.name!r}: atoms needs {len(ELEMENTS)} counts "
+                         f"of {ELEMENTS}, non-negative integers")  # fmt: skip
+    return row
+
+
+def components(*items):
+    """Components in the given order: built-in names (§ 3.1) or `Component` records.
+
+    Unknown names raise KeyError; duplicate names and invalid records raise ValueError.
+    """
+    names = tuple(c.name if isinstance(c, Component) else c for c in items)
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate component names in {names}")
+    rows = [_record(c) if isinstance(c, Component) else _DATA[c] for c in items]
     cols = [jnp.array([r[i] for r in rows], dtype=jnp.float64) for i in range(7)]
-    return Components(tuple(names), *cols)
+    return Components(names, *cols)

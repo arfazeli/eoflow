@@ -109,7 +109,30 @@ def _ports(units):
     return producer, consumer
 
 
-def _check(streams, units, specs):
+def _check_model(streams, units, h):
+    """Component order and unit capabilities against the property model, before tracing."""
+    comps = getattr(h, "comps", None)
+    if comps is not None:
+        nc = len(comps.names)
+        for name, s in streams.items():
+            if jnp.shape(s.n) != (nc,):
+                raise ValueError(f"stream {name!r} has {jnp.size(s.n)} component flows; the "
+                                 f"property model has {nc} components {comps.names}")  # fmt: skip
+        for u in units:
+            own = u.p.get("comps")
+            if own is not None and tuple(own.names) != tuple(comps.names):
+                raise ValueError(f"unit {u.name!r}: components {own.names} do not match the "
+                                 f"property model's {comps.names} (same names, same order)")  # fmt: skip
+    for u in units:
+        check = getattr(u.fn, "check", None)
+        if check is not None:
+            try:
+                check(u.p, h)
+            except ValueError as e:
+                raise ValueError(f"unit {u.name!r}: {e}") from None
+
+
+def _check(streams, units, specs, h=None):
     """Structural checks (§ 4.3); returns {stream: producing unit name}."""
     names = set()
     for u in units:
@@ -139,6 +162,7 @@ def _check(streams, units, specs):
         if not ok:
             raise ValueError(f"spec {sp.stream}.{sp.var}: var must be 'T', 'P', 'F' or a "
                              f"component index in 0..{nc - 1}")  # fmt: skip
+    _check_model(streams, units, h)
     return producer
 
 
@@ -160,7 +184,7 @@ def assemble(streams, units, specs, h):
     on structural errors or DOF != 0.
     """
     units, specs = tuple(units), tuple(specs)
-    producer = _check(streams, units, specs)
+    producer = _check(streams, units, specs, h)
     feeds = {k: v for k, v in streams.items() if k not in producer}
     unknown = {k: v for k, v in streams.items() if k in producer}
     free = {u.name: {k: jnp.asarray(u.p[k], jnp.float64) for k in u.free} for u in units}
@@ -322,7 +346,7 @@ def solve_sequential(streams, units, specs, h, tears, *, p=None, wegstein=True, 
     the max relative tear change per pass.
     """
     units, specs = tuple(units), tuple(specs)
-    producer = _check(streams, units, specs)
+    producer = _check(streams, units, specs, h)
     p = _parameter_overrides({u.name: u for u in units}, p)
     known = {k for k in streams if k not in producer} | set(tears)
     for u in units:

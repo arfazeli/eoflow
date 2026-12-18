@@ -7,7 +7,7 @@ jax.config.update("jax_enable_x64", True)
 
 from eoflow import sabatier
 from eoflow.bdf import BDFResult, bdf
-from eoflow.components import Components, components
+from eoflow.components import Component, Components, components
 from eoflow.estimate import LMInfo, fisher_ci, implicit_jacobian, levenberg_marquardt, steady_grad
 from eoflow.flash import FlashResult, flash_pt
 from eoflow.flowsheet import (
@@ -23,6 +23,7 @@ from eoflow.flowsheet import (
 from eoflow.newton import NewtonInfo, consistent_init, newton
 from eoflow.thermo import cp_ig, h_ig, pr_ab, pr_h, pr_lnphi
 from eoflow.units import (
+    PropertyModel,
     Stream,
     cstr,
     flash_drum,
@@ -36,11 +37,13 @@ from eoflow.units import (
 
 __all__ = [
     "BDFResult",
+    "Component",
     "Components",
     "FlashResult",
     "Flowsheet",
     "LMInfo",
     "NewtonInfo",
+    "PropertyModel",
     "Spec",
     "Stream",
     "Unit",
