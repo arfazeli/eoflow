@@ -151,6 +151,17 @@ def _args(u, S, fr, p=None):
     return tuple(S[k] for k in u.ins), tuple(S[k] for k in u.outs), pu
 
 
+def _row_ranges(units, specs, S, fr, h):
+    """{unit name or "spec stream.var": (start, stop)} in residual order (§ 4.3)."""
+    rows, start = {}, 0
+    blocks = [(u.name, jax.eval_shape(lambda u=u: u.fn(*_args(u, S, fr), h)).shape[0])
+              for u in units] + [(f"spec {sp.stream}.{sp.var}", 1) for sp in specs]  # fmt: skip
+    for label, size in blocks:
+        rows[label] = (start, start + size)
+        start += size
+    return rows
+
+
 def assemble(streams, units, specs, h):
     """Map a flowsheet to `(residual(u, feeds, p=None), u0, unpack, feeds)` (§ 4.3).
 
@@ -175,15 +186,58 @@ def assemble(streams, units, specs, h):
         r = [u_.fn(*_args(u_, S, fr, p), h) for u_ in units]
         return jnp.concatenate(r + _spec_residuals(specs, S))
 
-    n_eq = jax.eval_shape(residual, u0).shape[0]
+    rows = _row_ranges(units, specs, *unpack(u0), h)
+    n_eq = max((stop for _, stop in rows.values()), default=0)
     if n_eq != u0.size:
         n_free = sum(len(u.free) for u in units)
         raise ValueError(
             f"degrees of freedom {u0.size - n_eq} (unknowns {u0.size}, equations {n_eq}): "
             f"{n_free} free unit variables {[f'{u.name}.{k}' for u in units for k in u.free]}, "
-            f"{len(specs)} specs {[f'{sp.stream}.{sp.var}' for sp in specs]}"
+            f"{len(specs)} specs {[f'{sp.stream}.{sp.var}' for sp in specs]}; "
+            f"equations per unit {[f'{u.name}: {b - a}' for u in units for a, b in [rows[u.name]]]}"
         )
     return residual, u0, unpack, feeds
+
+
+@dataclass(frozen=True)
+class Diagnosis:
+    """Where an assembled residual fails (§ 4.3). Row labels are `unit[k]` (local row k of that
+    unit's residual) or `spec stream.var`."""
+
+    rows: Mapping[str, tuple[int, int]]  # unit name or "spec stream.var" -> [start, stop)
+    largest: tuple[tuple[str, float], ...]  # finite rows by |scaled residual|, largest first
+    nonfinite: tuple[str, ...]  # rows whose residual is NaN or infinite
+    property_failures: tuple[str, ...]  # streams whose enthalpy flow h(stream) is not finite
+
+
+def diagnose(streams, units, specs, h, *, free=None, p=None, top=5):
+    """Evaluate the residual at `streams` and name the worst rows (§ 4.3).
+
+    Pass a solution from `solve_steady` or a starting guess. `free` maps unit names to values
+    of their free variables (default: the guesses in `Unit.p`); `p` overrides parameters as in
+    `assemble`. Rows are scaled by `1 / max_j |J_ij|` at this point, as `solve_steady` does at
+    its starting guess; a row with a zero or non-finite Jacobian row stays unscaled.
+    """
+    units, specs, free = tuple(units), tuple(specs), free or {}
+    units = tuple(replace(u, p={**u.p, **free.get(u.name, {})}) for u in units)
+    residual, u, unpack, feeds = assemble(streams, units, specs, h)
+    S, fr = unpack(u, feeds)
+    rows = _row_ranges(units, specs, S, fr, h)
+    p = p or {}
+    r = residual(u, feeds, p)
+    jmax = jnp.max(jnp.abs(jax.jacfwd(residual)(u, feeds, p)), axis=1, initial=0.0)
+    ok = jnp.isfinite(jmax) & (jmax > 0)
+    scaled = jnp.abs(r) / jnp.where(ok, jmax, 1.0)
+    labels = [label if label.startswith("spec ") else f"{label}[{k}]"
+              for label, (a, b) in rows.items() for k in range(b - a)]  # fmt: skip
+    finite = [bool(x) for x in jnp.isfinite(r)]
+    order = sorted((i for i in range(len(labels)) if finite[i]), key=lambda i: -float(scaled[i]))
+    return Diagnosis(
+        rows=MappingProxyType(rows),
+        largest=tuple((labels[i], float(scaled[i])) for i in order[:top]),
+        nonfinite=tuple(labels[i] for i in range(len(labels)) if not finite[i]),
+        property_failures=tuple(k for k, s in S.items() if not bool(jnp.isfinite(h(s)))),
+    )
 
 
 def solve_steady(streams, units, specs, h, p=None, **newton_kw):
