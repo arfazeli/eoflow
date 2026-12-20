@@ -74,13 +74,14 @@ class Component:
 
 
 def _record(c):
-    row = (c.M, c.Tc, c.Pc, c.omega, c.Hf, tuple(c.cp), tuple(c.atoms))
     try:
+        row = (c.M, c.Tc, c.Pc, c.omega, c.Hf, tuple(c.cp), tuple(c.atoms))
         finite = all(math.isfinite(float(x)) for x in (*row[:5], *row[5]))
     except (TypeError, ValueError):
         finite = False
     if not finite:
-        raise ValueError(f"component {c.name!r}: M, Tc, Pc, omega, Hf and cp must be finite")
+        raise ValueError(f"component {c.name!r}: M, Tc, Pc, omega, Hf and cp must be finite, "
+                         "cp and atoms sequences")  # fmt: skip
     if min(c.M, c.Tc, c.Pc) <= 0:
         raise ValueError(f"component {c.name!r}: M, Tc and Pc must be positive")
     if len(row[5]) != 5:

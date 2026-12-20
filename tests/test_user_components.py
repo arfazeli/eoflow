@@ -2,6 +2,7 @@
 an off-table component against thermo, a user flash against a closed form, and the checks that
 run before tracing."""
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -112,6 +113,8 @@ def test_errors_before_tracing():
         ({"Pc": float("nan")}, "finite"),
         ({"atoms": (1, 0, 0)}, "atoms"),
         ({"atoms": (1.5, 0, 0, 0)}, "atoms"),
+        ({"cp": None}, "finite"),
+        ({"atoms": None}, "finite"),
     ]:
         rec = {**AR.__dict__, **bad}
         with pytest.raises(ValueError, match=msg):
@@ -140,3 +143,10 @@ def test_errors_before_tracing():
     assemble(drum, drum_unit(), spec, pr_model(c2, kij))
     assemble(drum, drum_unit(comps=c2, kij=kij), spec, pr_model(c2, kij))
     assemble(drum, drum_unit(comps=c2), spec, ideal_gas_model(c2))
+    assemble(drum, drum_unit(comps=c2, kij=kij), spec, PropertyModel(c2, h_cp, constant_k_flash))
+
+    def traced(k):
+        return assemble(drum, drum_unit(comps=c2, kij=k), spec, pr_model(c2))[1]
+
+    with pytest.raises(ValueError, match="kij is traced"):
+        jax.jit(traced)(kij)

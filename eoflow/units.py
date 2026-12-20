@@ -123,7 +123,11 @@ def _drum_flash(p, h):
 
 def _same_kij(a, b, n):
     a, b = (jnp.zeros((n, n)) if k is None else jnp.asarray(k) for k in (a, b))
-    return a.shape == b.shape and bool(jnp.array_equal(a, b))
+    try:
+        return a.shape == b.shape and bool(jnp.array_equal(a, b))
+    except jax.errors.ConcretizationTypeError:
+        raise ValueError("flash_drum kij is traced and cannot be checked against the property "
+                         "model's kij: omit the drum's comps and kij to use the model's flash") from None  # fmt: skip
 
 
 def _check_drum(p, h):
@@ -131,7 +135,9 @@ def _check_drum(p, h):
     if _drum_flash(p, h) is None:
         raise ValueError("flash_drum needs a flash: put 'comps' (and 'kij') or 'flash' in p, "
                          "or use a property model with a flash such as pr_model")  # fmt: skip
-    if "comps" in p and "flash" not in p and getattr(h, "flash", None) is not None:
+    model_flash = getattr(h, "flash", None)
+    is_pr = isinstance(model_flash, partial) and model_flash.func is flash_pt  # § 4.3: PR only
+    if "comps" in p and "flash" not in p and is_pr:
         n = len(p["comps"].names)
         if not _same_kij(p.get("kij"), h.kij, n):
             raise ValueError("flash_drum kij differs from the property model's kij")
