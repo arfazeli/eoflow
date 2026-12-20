@@ -11,11 +11,13 @@ from eoflow.components import Component, Components, components
 from eoflow.estimate import LMInfo, fisher_ci, implicit_jacobian, levenberg_marquardt, steady_grad
 from eoflow.flash import FlashResult, flash_pt
 from eoflow.flowsheet import (
+    Diagnosis,
     Flowsheet,
     Spec,
     Unit,
     assemble,
     assemble_dynamic,
+    diagnose,
     prepare_steady,
     solve_sequential,
     solve_steady,
@@ -39,6 +41,7 @@ __all__ = [
     "BDFResult",
     "Component",
     "Components",
+    "Diagnosis",
     "FlashResult",
     "Flowsheet",
     "LMInfo",
@@ -54,6 +57,7 @@ __all__ = [
     "consistent_init",
     "cp_ig",
     "cstr",
+    "diagnose",
     "fisher_ci",
     "flash_drum",
     "flash_pt",
