@@ -43,6 +43,21 @@ def test_largest_row_names_a_violated_spec(solved):
     assert rest[0][1] < 1e-10
 
 
+@pytest.mark.parametrize("bad", ["duplicate spec", "scalar", "prefix 'spec '"])
+def test_ambiguous_rows_rejected(solved, bad):
+    """Every residual row keeps its own label: repeated or array specs and unit names that
+    look like spec labels are structural errors."""
+    S_, fr, units, specs = solved
+    if bad == "duplicate spec":
+        specs = [*specs, Spec("rx", "T", 352.0)]
+    elif bad == "scalar":
+        specs = [Spec("rx", "T", jnp.array([350.0, 352.0]))]
+    else:
+        units = [replace(units[1], name="spec reactor"), *units[:1], *units[2:]]
+    with pytest.raises(ValueError, match=bad):
+        diagnose(S_, units, specs, h_cp, free=fr)
+
+
 def test_largest_row_names_a_wrong_free_variable(solved):
     """A duty off by 1 kW violates only the CSTR energy row, local row nc + 1 = 3."""
     S_, fr, units, specs = solved

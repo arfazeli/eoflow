@@ -115,6 +115,8 @@ def _check(streams, units, specs):
     for u in units:
         if u.name in names:
             raise ValueError(f"duplicate unit name {u.name!r}")
+        if u.name.startswith("spec "):
+            raise ValueError(f"unit name {u.name!r}: the prefix 'spec ' labels spec rows")
         names.add(u.name)
         if len(set(u.free)) != len(u.free):
             raise ValueError(f"unit {u.name!r}: duplicate free keys {u.free}")
@@ -127,7 +129,13 @@ def _check(streams, units, specs):
             raise ValueError(f"unit {u.name!r}: free keys {missing} are not in p")
     _ports(units)
     producer = {s: u.name for u in units for s in u.outs}
+    seen = set()
     for sp in specs:
+        if (sp.stream, sp.var) in seen:
+            raise ValueError(f"duplicate spec {sp.stream}.{sp.var}: one equation per variable")
+        seen.add((sp.stream, sp.var))
+        if jnp.ndim(sp.value) != 0:
+            raise ValueError(f"spec {sp.stream}.{sp.var}: value must be a scalar")
         if sp.stream not in streams:
             raise ValueError(f"spec on unknown stream {sp.stream!r}")
         if sp.stream not in producer:
