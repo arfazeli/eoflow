@@ -10,6 +10,7 @@ import jax.numpy as jnp
 from jax.flatten_util import ravel_pytree
 
 from eoflow.newton import newton
+from eoflow.reactions import Reactions
 from eoflow.units import Stream
 
 
@@ -44,6 +45,8 @@ def _snapshot(value):
         return MappingProxyType({key: _snapshot(item) for key, item in value.items()})
     if isinstance(value, list):
         return tuple(map(_snapshot, value))
+    if isinstance(value, Reactions):  # stays a pytree: no read-only mapping inside
+        return replace(value, k=jax.tree.map(lambda x: jnp.array(x, copy=True), value.k))
     if callable(value) or isinstance(value, Number):
         return value
     if isinstance(value, jax.Array) or hasattr(value, "__array__"):
@@ -124,6 +127,17 @@ def _check_model(streams, units, h):
                 raise ValueError(f"unit {u.name!r}: components {own.names} do not match the "
                                  f"property model's {comps.names} (same names, same order)")  # fmt: skip
     for u in units:
+        rx = u.p.get("reactions")
+        if isinstance(rx, Reactions):
+            if comps is not None and rx.species != tuple(comps.names):
+                raise ValueError(f"unit {u.name!r}: reaction species {rx.species} do not match the "
+                                 f"property model's {comps.names} (same names, same order)")  # fmt: skip
+            # A coolant may have other components, so one matching stream per side is enough.
+            for side in (u.ins, u.outs):
+                sizes = {k: jnp.size(streams[k].n) for k in side}
+                if sizes and len(rx.species) not in sizes.values():
+                    raise ValueError(f"unit {u.name!r}: component flows per stream {sizes}; the "
+                                     f"reactions have species {rx.species}")  # fmt: skip
         check = getattr(u.fn, "check", None)
         if check is not None:
             try:

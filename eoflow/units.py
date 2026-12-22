@@ -164,18 +164,47 @@ def flash_drum(ins, outs, p, h):
 flash_drum.check = _check_drum
 
 
+def _generation(p, s):
+    """Species production [mol/s] in a mixed volume at the state `s` (§ 4.2)."""
+    rx = p.get("reactions")
+    if rx is None:
+        return p["V"] * (p["nu"].T @ p["rate"](s))
+    return p[_AMOUNT[rx.per]] * rx.source(s, p.get("k"))
+
+
+_AMOUNT = {"m3": "V", "kg": "W"}
+
+
+def _check_cstr(p, h):
+    rx = p.get("reactions")
+    if rx is None:
+        return
+    if "nu" in p or "rate" in p:
+        raise ValueError("cstr takes either 'reactions' or 'nu' and 'rate', not both")
+    if _AMOUNT[rx.per] not in p or len(p.keys() & {"V", "W"}) > 1:
+        need = {"m3": "the volume 'V' [m3]", "kg": "the catalyst mass 'W' [kg]"}[rx.per]
+        raise ValueError(f"the reaction rates are per {rx.per}, so cstr needs {need} only")
+    if "k" in p:
+        rx.parameters(p["k"])
+
+
 def cstr(ins, outs, p, h):
     """Steady CSTR: n_out = n_in + V nuᵀ rate(out), duty Q, pressure drop dP (§ 4.2).
 
-    rate(stream) -> (n_rxn,) mol/(m³ s) at outlet conditions; heat of reaction is in h through
-    the elements enthalpy reference (§ 3.1).
+    The kinetics are a `Reactions` set in p["reactions"], with V [m³] or, for rates per kg of
+    catalyst, W [kg]; p["k"] replaces its kinetic parameters. Alternatively they are p["nu"] and
+    p["rate"], rate(stream) -> (n_rxn,) mol/(m³ s). Rates are at outlet conditions; heat of
+    reaction is in h through the elements enthalpy reference (§ 3.1).
     """
     (i,), (o,) = ins, outs
-    gen = p["V"] * (p["nu"].T @ p["rate"](o))
+    gen = _generation(p, o)
     return jnp.concatenate([
         o.n - i.n - gen,
         jnp.stack([o.P - i.P + p.get("dP", 0.0), h(o) - h(i) - p["Q"]]),
     ])  # fmt: skip
+
+
+cstr.check = _check_cstr
 
 
 def cstr_holdup(ins, outs, p, h, M):
@@ -188,7 +217,7 @@ def cstr_holdup(ins, outs, p, h, M):
     thermal inertia.
     """
     (i,), (o,) = ins, outs
-    gen = p["V"] * (p["nu"].T @ p["rate"](o))
+    gen = _generation(p, o)
     F_out = i.F + jnp.sum(gen)
     g = jnp.concatenate([
         o.n - F_out * M / jnp.sum(M),
