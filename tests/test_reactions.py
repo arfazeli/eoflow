@@ -312,3 +312,32 @@ def test_flowsheet_checks_basis_species_and_stream_size():
             build(p, h=swapped, fn=fn)
         with pytest.raises(ValueError, match=r"component flows per stream {'feed': 5}"):
             build({"V": V, "Q": 0.0, "reactions": CHAIN}, h=cp_enthalpy, fn=fn)
+
+
+def test_flowsheet_snapshot_of_mapping_parameters_is_read_only():
+    streams, (unit,), specs, h = sabatier_cstr()
+    plant = Flowsheet(streams, [unit], specs, h)
+    rx = plant.units[0].p["reactions"]
+    with pytest.raises(TypeError):
+        rx.k["A"] = 2.0 * rx.k["A"]
+
+    # Still a pytree with the set's structure: overrides and rebuilt copies work.
+    doubled = jax.tree.map(lambda x: 2.0 * x, rx)
+    np.testing.assert_allclose(doubled.k["A"], 2.0 * sabatier.KINETICS["A"])
+    s = streams["feed"]
+    np.testing.assert_allclose(
+        rx.source(s, rx.k | {"A": 2.0 * rx.k["A"]}), 2.0 * sabatier.REACTIONS.source(s), rtol=1e-12
+    )
+    np.testing.assert_allclose(rx.source(s, rx.k), sabatier.REACTIONS.source(s), rtol=1e-12)
+
+
+def test_assembly_checks_conservation_against_the_property_model():
+    comps = components(record("X", 0.0400), record("X2", 0.0800))
+    rx = reactions(comps, [{"X": -2, "X2": 1}], one, [1.0])
+    other = components(record("X", 0.0400), record("X2", 0.1200))  # same names, other data
+    s = Stream(T, P, jnp.array([1.0, 1.0]))
+    unit = Unit("R", cstr, ("feed",), ("out",), {"V": V, "Q": 0.0, "reactions": rx})
+    streams = {"feed": s, "out": s}
+    assemble(streams, [unit], [], ideal_gas_model(comps))
+    with pytest.raises(ValueError, match="unit 'R': reaction 0 does not conserve mass"):
+        assemble(streams, [unit], [], ideal_gas_model(other))

@@ -18,6 +18,44 @@ _PER = ("m3", "kg")
 _MASS_TOL = 1e-3
 
 
+@jax.tree_util.register_pytree_node_class
+class _ReadOnly(Mapping):
+    """A read-only mapping that stays a JAX pytree, for snapshotted kinetic parameters."""
+
+    def __init__(self, data):
+        self._data = dict(data)
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+    def __or__(self, other):  # KINETICS | {...} keeps working on a snapshot
+        return self._data | dict(other)
+
+    def __repr__(self):
+        return repr(self._data)
+
+    def tree_flatten(self):
+        keys = tuple(sorted(self._data))  # the leaf order of a dict
+        return tuple(self._data[k] for k in keys), keys
+
+    @classmethod
+    def tree_unflatten(cls, keys, values):
+        return cls(zip(keys, values))
+
+
+def _read_only(k):
+    """A copy of the parameters `k` that cannot be edited in place."""
+    if isinstance(k, Mapping):
+        return _ReadOnly({name: _read_only(value) for name, value in k.items()})
+    return jax.tree.map(lambda x: jnp.array(x, copy=True), k)
+
+
 @partial(
     jax.tree_util.register_dataclass,
     data_fields=["nu", "k"],
