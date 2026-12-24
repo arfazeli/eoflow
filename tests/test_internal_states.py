@@ -189,12 +189,15 @@ def test_sensitivities_match_closed_form_and_differences():
 
     def temperatures(T_cool):
         p = pack({"feed": streams["feed"]}, {"tube": {"T_cool": T_cool}})
-        z0, _ = consistent_init(rhs, 0.0, y0, p, n_diff)
+        z0, init = consistent_init(rhs, 0.0, y0, p, n_diff)
         r = bdf(rhs, 0.0, z0, 8.0, p, n_diff=n_diff, rtol=1e-10, atol=1e-12)
-        return r.y[:N]  # state "T" precedes "y"
+        return r.y[:N], (init.converged, r.success)  # state "T" precedes "y"
 
-    grad = jax.jacfwd(temperatures)(390.0)
-    central = (temperatures(390.1) - temperatures(389.9)) / 0.2
+    grad, ok = jax.jacfwd(temperatures, has_aux=True)(390.0)
+    (up, ok_up), (down, ok_down) = temperatures(390.1), temperatures(389.9)
+    assert all((*ok, *ok_up, *ok_down))  # a failed solve returns y0, and both sides vanish
+    central = (up - down) / 0.2
+    assert np.all(np.abs(central) > 1e-3)
     np.testing.assert_allclose(grad, central, rtol=1e-5)
 
 
