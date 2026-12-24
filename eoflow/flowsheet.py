@@ -19,6 +19,8 @@ class Unit:
 
     `free` are keys of `p` that are unknowns (their value in `p` is the initial guess).
     `dyn` is the unit's holdup form for dynamic simulation (§ 4.5), None for algebraic units.
+    `states` maps the unit's internal differential states to their values or initial guesses
+    (§ 4.8). `fn` is then `fn(ins, outs, p, h, x) -> (dx/dt, g)` for steady and dynamic solves.
     """
 
     name: str
@@ -28,6 +30,7 @@ class Unit:
     p: Mapping = field(default_factory=dict)
     free: tuple[str, ...] = ()
     dyn: Callable | None = None
+    states: Mapping = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -70,9 +73,10 @@ class Flowsheet:
             for name, s in self.streams.items()
         }
         units = tuple(
-            replace(u, ins=tuple(u.ins), outs=tuple(u.outs), p=_snapshot(u.p), free=tuple(u.free))
+            replace(u, ins=tuple(u.ins), outs=tuple(u.outs), p=_snapshot(u.p), free=tuple(u.free),
+                    states=_snapshot(u.states))
             for u in self.units
-        )
+        )  # fmt: skip
         specs = tuple(replace(sp, value=_snapshot(sp.value)) for sp in self.specs)
         object.__setattr__(self, "streams", MappingProxyType(streams))
         object.__setattr__(self, "units", units)
@@ -132,6 +136,19 @@ def _check_model(streams, units, h):
                 raise ValueError(f"unit {u.name!r}: {e}") from None
 
 
+def _check_states(u):
+    """Internal states of a unit (§ 4.8): real arrays, named apart from its parameters."""
+    _require_mapping(u.states, f"states of unit {u.name!r}")
+    if u.states and u.dyn is not None:
+        raise ValueError(f"unit {u.name!r}: use either states or dyn, not both")
+    shared = sorted(u.states.keys() & u.p.keys())
+    if shared:
+        raise ValueError(f"unit {u.name!r}: {shared} are both states and parameters")
+    for k, v in u.states.items():
+        if _real_array(v) is None:
+            raise ValueError(f"unit {u.name!r}: state {k!r} must be a real numeric array")
+
+
 def _check(streams, units, specs, h=None):
     """Structural checks (§ 4.3); returns {stream: producing unit name}."""
     names = set()
@@ -150,6 +167,7 @@ def _check(streams, units, specs, h=None):
         missing = [k for k in u.free if k not in u.p]
         if missing:
             raise ValueError(f"unit {u.name!r}: free keys {missing} are not in p")
+        _check_states(u)
     _ports(units)
     producer = {s: u.name for u in units for s in u.outs}
     seen = set()
@@ -178,15 +196,51 @@ def _spec_residuals(specs, S):
     return [jnp.atleast_1d(_spec_value(S[sp.stream], sp.var) - sp.value) for sp in specs]
 
 
-def _args(u, S, fr, p=None):
-    pu = {**u.p, **(p or {}).get(u.name, {}), **fr[u.name]}  # free variables win over p
-    return tuple(S[k] for k in u.ins), tuple(S[k] for k in u.outs), pu
+def _unknowns(u):
+    """Initial values of a unit's own unknowns by name: free parameters and internal states."""
+    own = {**{k: u.p[k] for k in u.free}, **u.states}
+    return {k: jnp.asarray(v, jnp.float64) for k, v in own.items()}
+
+
+def _params(u, own, p=None):
+    """Unit parameters with overrides `p`; free variables win over both."""
+    if named := sorted((p or {}).keys() & u.states.keys()):
+        raise ValueError(f"unit {u.name!r}: {named} are states, not parameters to override")
+    return {**u.p, **(p or {}), **{k: own[k] for k in u.free}}
+
+
+def _balances(u, ins, outs, own, h, p=None):
+    """(dx/dt by state name, g) of a unit with internal states (§ 4.8)."""
+    x = {k: own[k] for k in u.states}
+    dx, g = u.fn(ins, outs, _params(u, own, p), h, x)
+    if not isinstance(dx, Mapping) or dx.keys() != x.keys():
+        raise ValueError(f"unit {u.name!r}: fn must return (dx/dt, g) with dx/dt a mapping over "
+                         f"the states {sorted(x)}")  # fmt: skip
+    for k, value in x.items():
+        if jnp.shape(dx[k]) != value.shape:
+            raise ValueError(f"unit {u.name!r}: d{k}/dt has shape {jnp.shape(dx[k])}, the state "
+                             f"has {value.shape}")  # fmt: skip
+    if getattr(g, "ndim", None) != 1:
+        raise ValueError(f"unit {u.name!r}: g must be a one-dimensional array")
+    return {k: jnp.asarray(dx[k]) for k in x}, g
+
+
+def _rows(u, ins, outs, own, h, p=None):
+    """Steady residual of a unit: `fn`, or [dx/dt; g] for a unit with internal states."""
+    if not u.states:
+        return u.fn(ins, outs, _params(u, own, p), h)
+    dx, g = _balances(u, ins, outs, own, h, p)
+    return jnp.concatenate([ravel_pytree(dx)[0], g])
+
+
+def _ends(u, S):
+    return tuple(S[k] for k in u.ins), tuple(S[k] for k in u.outs)
 
 
 def _row_ranges(units, specs, S, fr, h):
     """{unit name or "spec stream.var": (start, stop)} in residual order (§ 4.3)."""
     rows, start = {}, 0
-    blocks = [(u.name, jax.eval_shape(lambda u=u: u.fn(*_args(u, S, fr), h)).shape[0])
+    blocks = [(u.name, jax.eval_shape(lambda u=u: _rows(u, *_ends(u, S), fr[u.name], h)).shape[0])
               for u in units] + [(f"spec {sp.stream}.{sp.var}", 1) for sp in specs]  # fmt: skip
     for label, size in blocks:
         rows[label] = (start, start + size)
@@ -206,7 +260,7 @@ def assemble(streams, units, specs, h):
     producer = _check(streams, units, specs, h)
     feeds = {k: v for k, v in streams.items() if k not in producer}
     unknown = {k: v for k, v in streams.items() if k in producer}
-    free = {u.name: {k: jnp.asarray(u.p[k], jnp.float64) for k in u.free} for u in units}
+    free = {u.name: _unknowns(u) for u in units}
     u0, unravel = ravel_pytree((unknown, free))
 
     def unpack(u, feeds=feeds):
@@ -215,7 +269,7 @@ def assemble(streams, units, specs, h):
 
     def residual(u, feeds=feeds, p=None):
         S, fr = unpack(u, feeds)
-        r = [u_.fn(*_args(u_, S, fr, p), h) for u_ in units]
+        r = [_rows(u_, *_ends(u_, S), fr[u_.name], h, (p or {}).get(u_.name)) for u_ in units]
         return jnp.concatenate(r + _spec_residuals(specs, S))
 
     rows = _row_ranges(units, specs, *unpack(u0), h)
@@ -226,6 +280,7 @@ def assemble(streams, units, specs, h):
             f"degrees of freedom {u0.size - n_eq} (unknowns {u0.size}, equations {n_eq}): "
             f"{n_free} free unit variables {[f'{u.name}.{k}' for u in units for k in u.free]}, "
             f"{len(specs)} specs {[f'{sp.stream}.{sp.var}' for sp in specs]}; "
+            f"internal states {[f'{u.name}.{k}' for u in units for k in u.states]}; "
             f"equations per unit {[f'{u.name}: {b - a}' for u in units for a, b in [rows[u.name]]]}"
         )
     return residual, u0, unpack, feeds
@@ -242,16 +297,22 @@ class Diagnosis:
     property_failures: tuple[str, ...]  # streams whose enthalpy flow h(stream) is not finite
 
 
+def _with_values(u, own):
+    states = {k: v for k, v in own.items() if k in u.states}
+    params = {k: v for k, v in own.items() if k not in u.states}
+    return replace(u, p={**u.p, **params}, states={**u.states, **states})
+
+
 def diagnose(streams, units, specs, h, *, free=None, p=None, top=5):
     """Evaluate the residual at `streams` and name the worst rows (§ 4.3).
 
     Pass a solution from `solve_steady` or a starting guess. `free` maps unit names to values
-    of their free variables (default: the guesses in `Unit.p`); `p` overrides parameters as in
+    of their free variables and internal states (default: the guesses in the unit); `p` overrides parameters as in
     `assemble`. Rows are scaled by `1 / max_j |J_ij|` at this point, as `solve_steady` does at
     its starting guess; a row with a zero or non-finite Jacobian row stays unscaled.
     """
     units, specs, free = tuple(units), tuple(specs), free or {}
-    units = tuple(replace(u, p={**u.p, **free.get(u.name, {})}) for u in units)
+    units = tuple(_with_values(u, free.get(u.name, {})) for u in units)
     residual, u, unpack, feeds = assemble(streams, units, specs, h)
     S, fr = unpack(u, feeds)
     rows = _row_ranges(units, specs, S, fr, h)
@@ -275,7 +336,8 @@ def diagnose(streams, units, specs, h, *, free=None, p=None, top=5):
 def solve_steady(streams, units, specs, h, p=None, **newton_kw):
     """Steady state by Newton on the assembled residual (§ 2.2, § 4.3).
 
-    Returns (streams, free, NewtonInfo): all streams by name, free unit variables by unit.
+    Returns (streams, free, NewtonInfo): all streams by name, free unit variables and internal
+    states by unit.
     `p` overrides unit parameters as in `assemble`.
     Rows are scaled by 1 / max |J_row| at the initial guess, fixed during the solve: the
     Newton step is unchanged, only the line-search merit function is balanced across
@@ -419,17 +481,19 @@ def solve_sequential(streams, units, specs, h, tears, *, p=None, wegstein=True, 
         known |= set(u.outs)
 
     S = dict(streams)
-    fr = {u.name: {k: jnp.asarray(u.p[k], jnp.float64) for k in u.free} for u in units}
+    fr = {u.name: _unknowns(u) for u in units}
+    for u in units:  # malformed state equations fail here, not in the middle of a pass
+        if u.states:
+            jax.eval_shape(lambda u=u: _rows(u, *_ends(u, S), fr[u.name], h))
     local = []
     for u in units:  # one residual per unit, built once so newton's jit cache is reused
         sp = tuple(x for x in specs if x.stream in u.outs)
         _, unravel = ravel_pytree((tuple(S[k] for k in u.outs), fr[u.name]))
 
         def F(x, ins, p, u=u, sp=sp, unravel=unravel):
-            outs, free = unravel(x)
+            outs, own = unravel(x)
             Sl = dict(zip(u.outs, outs))
-            return jnp.concatenate([u.fn(ins, outs, {**u.p, **p, **free}, h),
-                                    *_spec_residuals(sp, Sl)])  # fmt: skip
+            return jnp.concatenate([_rows(u, ins, outs, own, h, p), *_spec_residuals(sp, Sl)])
 
         local.append((u, F, unravel))
 
@@ -477,21 +541,39 @@ def solve_sequential(streams, units, specs, h, tears, *, p=None, wegstein=True, 
 def assemble_dynamic(streams, units, specs, h, holdups, *, p=None):
     """Map a flowsheet with holdup units to a semi-explicit index-1 DAE (§ 2.1, § 4.5).
 
-    `holdups` maps the names of units with `dyn` to their initial holdups. Returns
+    `holdups` maps the names of units with `dyn` to their initial holdups. A unit with
+    `states` starts from them unless `holdups` gives `{state: value}` for it (§ 4.8). Returns
     `(rhs(t, y, p), y0, n_diff, unpack(y, p), pack(feeds, p=None))`. The assembly keyword
     `p` declares numeric unit parameter defaults to include in the packed input alongside
     feeds. Holdup units use `dyn(ins, outs, p, h, M) -> (dM/dt, g)` in place of their steady
     residual.
     """
     units, specs = tuple(units), tuple(specs)
+    _check(streams, units, specs, h)
     dyn = {u.name for u in units if u.dyn is not None}
-    if _require_mapping(holdups, "holdups").keys() != dyn:
+    internal = {u.name: _unknowns(replace(u, free=())) for u in units if u.states}
+    if _require_mapping(holdups, "holdups").keys() - internal.keys() != dyn:
         raise ValueError(f"holdups {list(holdups)} do not match units with dyn {sorted(dyn)}")
-    _, z0, unpack_z, default_feeds = assemble(streams, units, specs, h)
+    _, u0, unpack_u, default_feeds = assemble(streams, units, specs, h)
+    # Internal states move from the steady unknowns to the differential block.
+    S0, fr0 = unpack_u(u0)
+    z0, unravel_z = ravel_pytree((
+        {k: s for k, s in S0.items() if k not in default_feeds},
+        {u.name: {k: fr0[u.name][k] for k in u.free} for u in units},
+    ))  # fmt: skip
     by_name = {u.name: u for u in units}
     default_p = _parameter_overrides(by_name, p)
     default_feeds = _stream_overrides(default_feeds, default_feeds, "feed")
-    M0, unravel_M = ravel_pytree({k: jnp.asarray(v, jnp.float64) for k, v in holdups.items()})
+    initial = {k: jnp.asarray(holdups[k], jnp.float64) for k in dyn}
+    for name, x in internal.items():
+        given = _require_mapping(holdups.get(name, {}), f"initial states of unit {name!r}")
+        if unknown := sorted(given.keys() - x.keys()):
+            raise ValueError(f"unit {name!r}: unknown states {unknown}")
+        initial[name] = x | {
+            k: _numeric_override(v, x[k].shape, f"initial state {name}.{k}")
+            for k, v in given.items()
+        }
+    M0, unravel_M = ravel_pytree(initial)
     # Without declared parameters the empty mapping contributes no packed leaves.
     _, unravel_inputs = ravel_pytree((default_feeds, default_p))
     n_diff = M0.size
@@ -502,8 +584,8 @@ def assemble_dynamic(streams, units, specs, h, holdups, *, p=None):
         return ravel_pytree((feeds, params))[0]
 
     def unpack_state(y, feeds):
-        S, fr = unpack_z(y[n_diff:], feeds)
-        return S, fr, unravel_M(y[:n_diff])
+        unknown, fr = unravel_z(y[n_diff:])
+        return {**feeds, **unknown}, fr, unravel_M(y[:n_diff])
 
     def unpack(y, p):
         feeds, _ = unravel_inputs(p)
@@ -514,12 +596,15 @@ def assemble_dynamic(streams, units, specs, h, holdups, *, p=None):
         S, fr, M = unpack_state(y, feeds)
         dM, g = {}, []
         for u in units:
-            args = _args(u, S, fr, params)
-            if u.dyn is None:
-                g.append(u.fn(*args, h))
+            ins, outs = _ends(u, S)
+            own, pu = fr[u.name], params.get(u.name)
+            if u.states:
+                dM[u.name], gu = _balances(u, ins, outs, {**own, **M[u.name]}, h, pu)
+            elif u.dyn is None:
+                gu = _rows(u, ins, outs, own, h, pu)
             else:
-                dM[u.name], gu = u.dyn(*args, h, M[u.name])
-                g.append(gu)
+                dM[u.name], gu = u.dyn(ins, outs, _params(u, own, pu), h, M[u.name])
+            g.append(gu)
         dMv, _ = ravel_pytree(dM)
         return jnp.concatenate([dMv, *g, *_spec_residuals(specs, S)])
 
