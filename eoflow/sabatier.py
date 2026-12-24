@@ -3,6 +3,9 @@ inside the rate expressions (§ 6.2)."""
 
 import jax.numpy as jnp
 
+from eoflow.components import components
+from eoflow.reactions import reactions
+
 SPECIES = ("CO2", "H2", "CO", "H2O", "CH4")  # § 6.1
 R = 8.314462618  # J/(mol K), § 1
 
@@ -23,18 +26,20 @@ _E = jnp.array([240.1e3, 67.13e3, 243.9e3])
 # Adsorption, order CO, H2, CH4, H2O: B in 1/bar (H2O dimensionless), dH in J/mol.
 _B = jnp.array([8.23e-5, 6.12e-9, 6.65e-4, 1.77e5])
 _DH_ADS = jnp.array([-70.65e3, -82.90e3, -38.28e3, 88.68e3])
+# Parameters of `rates`, in the units above. To change some, pass a copy: KINETICS | {...}.
+KINETICS = {"A": _A, "E": _E, "B": _B, "dH_ads": _DH_ADS}
 _KD0 = 2.35e8 / 60.0  # 1/s (§ 6.3: the paper's 2.35e-8 1/min is taken as a sign typo)
 _ED = 178e3
 
 
-def rate_constants(T):
+def rate_constants(T, k=KINETICS):
     """k_I, k_III in mol bar^0.5/(kg s), k_II in mol/(kg s bar)."""
-    return _A * jnp.exp(-_E / (R * T))
+    return k["A"] * jnp.exp(-k["E"] / (R * T))
 
 
-def adsorption_constants(T):
+def adsorption_constants(T, k=KINETICS):
     """K_CO, K_H2, K_CH4 in 1/bar and K_H2O (dimensionless)."""
-    return _B * jnp.exp(-_DH_ADS / (R * T))
+    return k["B"] * jnp.exp(-k["dH_ads"] / (R * T))
 
 
 def equilibrium_constants(T):
@@ -44,14 +49,15 @@ def equilibrium_constants(T):
     return jnp.stack([k1, k2, k1 * k2])
 
 
-def rates(T, p):
+def rates(T, p, kinetics=KINETICS):
     """Rates R_I..R_III of fresh catalyst in mol/(kg s), positive in the reforming direction.
 
     `p`: partial pressures in Pa, order SPECIES. p_H2 -> 0 gives NaN, not a clamp (§ 6.2).
+    `kinetics` has the entries of `KINETICS`.
     """
     co2, h2, co, h2o, ch4 = p / 1e5
-    k = rate_constants(T)
-    kco, kh2, kch4, kh2o = adsorption_constants(T)
+    k = rate_constants(T, kinetics)
+    kco, kh2, kch4, kh2o = adsorption_constants(T, kinetics)
     keq = equilibrium_constants(T)
     den = 1.0 + kco * co + kh2 * h2 + kch4 * ch4 + kh2o * h2o / h2
     return jnp.stack([
@@ -59,6 +65,16 @@ def rates(T, p):
         k[1] / h2 * (co * h2o - h2 * co2 / keq[1]),
         k[2] / h2**3.5 * (ch4 * h2o**2 - h2**4 * co2 / keq[2]),
     ]) / den**2  # fmt: skip
+
+
+# Reactions I-III with these rates as a set any reactor can use (§ 3.6), per kg of fresh catalyst.
+REACTIONS = reactions(
+    components(*SPECIES),
+    [dict(zip(SPECIES, column)) for column in NU.T.tolist()],
+    lambda s, k: rates(s.T, s.P * s.z, k),
+    KINETICS,
+    per="kg",
+)
 
 
 def effectiveness(phi):
@@ -75,12 +91,12 @@ def effectiveness(phi):
     )
 
 
-def thiele(T, P, P_f, D_m, eps, rho_s, d_p):
+def thiele(T, P, P_f, D_m, eps, rho_s, d_p, kinetics=KINETICS):
     """Thiele moduli of reactions I-III (Sun et al. 2017 Eq. 16, § 6.4).
 
-    P, P_f in Pa; D_m in m^2/s; rho_s in kg/m^3; d_p in m.
+    P, P_f in Pa; D_m in m^2/s; rho_s in kg/m^3; d_p in m. `kinetics` as in `rates`.
     """
-    k = rate_constants(T)
+    k = rate_constants(T, kinetics)
     pf = P_f / 1e5
     rho_g = P / (R * T)
     scale = rho_s * (1.0 - eps) / (rho_g * eps)

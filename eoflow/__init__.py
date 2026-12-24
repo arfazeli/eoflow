@@ -23,6 +23,7 @@ from eoflow.flowsheet import (
     solve_steady,
 )
 from eoflow.newton import NewtonInfo, consistent_init, newton
+from eoflow.reactions import Reactions, reactions
 from eoflow.thermo import cp_ig, h_ig, pr_ab, pr_h, pr_lnphi
 from eoflow.units import (
     PropertyModel,
@@ -47,6 +48,7 @@ __all__ = [
     "LMInfo",
     "NewtonInfo",
     "PropertyModel",
+    "Reactions",
     "Spec",
     "Stream",
     "Unit",
@@ -73,6 +75,7 @@ __all__ = [
     "pr_lnphi",
     "pr_model",
     "prepare_steady",
+    "reactions",
     "sabatier",
     "separator",
     "solve_sequential",
