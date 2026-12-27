@@ -23,6 +23,7 @@ from eoflow.flowsheet import (
     solve_steady,
 )
 from eoflow.newton import NewtonInfo, consistent_init, newton
+from eoflow.packed_bed import bed_report, bed_streams, bed_unit, packed_bed
 from eoflow.reactions import Reactions, reactions
 from eoflow.thermo import cp_ig, h_ig, pr_ab, pr_h, pr_lnphi
 from eoflow.units import (
@@ -55,6 +56,9 @@ __all__ = [
     "assemble",
     "assemble_dynamic",
     "bdf",
+    "bed_report",
+    "bed_streams",
+    "bed_unit",
     "components",
     "consistent_init",
     "cp_ig",
@@ -70,6 +74,7 @@ __all__ = [
     "levenberg_marquardt",
     "mixer",
     "newton",
+    "packed_bed",
     "pr_ab",
     "pr_h",
     "pr_lnphi",
