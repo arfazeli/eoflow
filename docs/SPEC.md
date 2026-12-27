@@ -55,6 +55,15 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 - Consistency for DAEs: `y0` is fixed by the caller; if `p` enters `g`, pass a consistent `z0(p)` to get the consistent initial sensitivity. The algebraic tangent satisfies the differentiated constraint `g_x S_x + g_z S_z + g_p = 0` to corrector tolerance.
 - Cost: one `jacfwd` integration carries `n_p` tangents through the same loop (no extra steps, factorizations or Jacobians).
 
+### 2.6 Continuation and stability
+
+- `continuation(F, u0, lam0, lam_end, *, u_scale=1, lam_scale=1, ds, ds_min, ds_max, max_steps, cos_min, **newton_kw) -> Branch(u, lam, dlam, fold_u, fold_lam, success)` follows the solutions of $F(u, \lambda) = 0$, first towards `lam_end`, until $\lambda$ leaves the interval. The last point lies on its end.
+- With $v = u/u_\mathrm{scale}$, $\mu = \lambda/\lambda_\mathrm{scale}$ and $\langle a, b\rangle = \tfrac1n \sum a_{v,i} b_{v,i} + a_\mu b_\mu$, a step solves $F = 0$ together with $\langle t, w - w_0\rangle = \Delta s$ by § 2.2 Newton from $w_0 + \Delta s\, t$. The tangent $t$ has unit norm and keeps its orientation through $\langle t_\mathrm{old}, t\rangle > 0$. The bordered system stays regular at a simple fold. Rows are scaled by $1/\max_j |J_{ij}|$ (§ 4.3).
+- $\Delta s$ is halved when Newton fails or when $\langle t_\mathrm{old}, t\rangle \le$ `cos_min` (0.9), and grows by 1.5 on nearly straight parts. Below `ds_min` or after `max_steps`, `success` is false and the points found are returned.
+- Turning points are where the $\lambda$ component `dlam` of $t$ changes sign. They are located by regula falsi on $\Delta s$ to $|t_\mu| < 10^{-7}$, so the error in $\lambda$ is of order $t_\mu^2$. Two folds within one step can be missed; the limit on the turn of $t$ guards against it. Branches not connected to the start are not found.
+- `growth_rate(F, u, lam, n_diff=None)` is the largest real part of the eigenvalues of $\partial F/\partial u$, for a DAE in the § 2.1 form of $J_{xx} - J_{xz} J_{zz}^{-1} J_{zx}$. Negative means stable. The sign of `dlam` shows a change of stability at folds only.
+- Checks: for a stirred tank with $\mathrm{Da} = \frac{x}{1-x} e^{-Bx}$, $B = 8$, both folds equal $x(1 - x) = 1/B$ and their $\ln \mathrm{Da}$ to $10^{-10}$, the branch follows the closed form to $10^{-8}$, and the growth rate equals $\max(-1, Bx - 1/(1-x))$, positive between the folds only. A cooled tank that loses stability without a fold has the growth rate of its closed-form trace and determinant, also with the rate as an algebraic unknown. A branch that ends in the interval reports `success` false.
+
 ## 3 Thermodynamics
 
 ### 3.1 Component data
@@ -230,7 +239,7 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 
 ## 6 Sabatier reactor
 
-Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py` (§ 6.1–6.6) and `eoflow/packed_bed.py` (§ 6.7–6.9). Assumptions are marked **[A]**.
+Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py` (§ 6.1–6.6) and `eoflow/packed_bed.py` (§ 6.7–6.10). Assumptions are marked **[A]**.
 
 ### 6.1 Species, reactions, signs
 
@@ -351,3 +360,38 @@ Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165
   - The CasADi model, which shares only the property fits, has the same right-hand side at random states to $10^{-12}$ relative.
   - 100 h on 60 cells, `bdf` at rtol = atol = $10^{-5}$ against IDAS at $10^{-7}$: largest differences $1 \times 10^{-5}$ in $X_\mathrm{CO_2}$, 0.03 K in $T$ and $1.2 \times 10^{-4}$ in $a$, across the loss of the front. The activity stays in $[0, 1]$ and does not increase in any cell.
   - $dX_\mathrm{CO_2}/dT_f$ by forward mode through `bdf` on 40 cells against central differences of the IDAS model: $-4.665 \times 10^{-5}$ K$^{-1}$ at 10 h (relative difference $10^{-6}$) and $9.45 \times 10^{-4}$ K$^{-1}$ at 100 h ($8 \times 10^{-4}$). These are derivatives of the 40-cell model.
+
+### 6.10 Steady states over space velocity and coolant flow
+
+- `benchmarks/sabatier_branch.py`: fresh catalyst ($a = 1$), 5 bar, § 6.8 geometry. The residual is the right-hand side of the assembled DAE (§ 4.5), so steady states, growth rates (§ 2.6) and transients use one function. $\lambda = \ln \mathrm{GHSV}$ or $G_c/G_{c,0}$. Cells: `bed_widths(n, inlet=0.005, uniform=2)`, 0.09 mm at the inlet and 0.27 mm at 1 cm for 400 cells. The areas of § 6.6 enter through the unit only.
+- **Result: no turning point between 1000 and 25,000 h$^{-1}$ at the base case** ($T_f = 650$ K, $G_c/G_{c,0} = 0.4$), so the branch passes through no ignition or extinction: the bed is ignited throughout. The hot spot moves continuously from 2.7 to 36 mm.
+
+  | GHSV [h$^{-1}$] | $X_\mathrm{CO_2}$ | $S_\mathrm{CH_4}$ | peak $T$ [K] | at [mm] | outlet $T$, $T_c$ [K] | outlet $P$ [bar] | $\mathrm{Re}_c$ |
+  |---|---|---|---|---|---|---|---|
+  | 1000 | 0.8011 | 0.969 | 963.2 | 2.7 | 796.2, 787.8 | 4.99 | 4–65 |
+  | 2500 | 0.7644 | 0.935 | 966.5 | 4.6 | 831.7, 732.9 | 4.96 | 10–133 |
+  | 5000 | 0.7293 | 0.861 | 969.0 | 7.3 | 873.0, 655.4 | 4.89 | 19–189 |
+  | 10,000 | 0.7107 | 0.765 | 971.7 | 12.9 | 904.6, 583.5 | 4.65 | 39–246 |
+  | 25,000 | 0.6944 | 0.655 | 972.8 | 36.0 | 915.1, 514.4 | 3.34 | 97–350 |
+
+  ![Steady states](../benchmarks/sabatier_branch.png)
+- Evidence:
+  - Grid: the table is on 800 cells. From 400 to 800 cells $X$ changes by at most $10^{-5}$, the peak and outlet temperatures by 0.01 K; from 100 cells by $2 \times 10^{-4}$ and 0.2 K. The branch has no fold on 100, 200 and 400 cells.
+  - Stability: the growth rate is negative at every point of the branch, below $-0.030$ s$^{-1}$ (100 and 200 cells).
+  - Transients of 20,000 s on 60 cells at 1000, 5000 and 25,000 h$^{-1}$, each from a bed at 415 K (the coldest feed) and at 1000 K (hotter than any steady state), end on the Newton state within $4 \times 10^{-9}$ (scaled by 90 mol/m$^3$ and 300 K). This does not prove that no separate extinguished state exists, but neither start finds one.
+  - Trend: the steepest response of a cell temperature, which is infinite at a fold, is 250, 830 and 3400 K per unit of $\ln \mathrm{GHSV}$ for feeds at 700, 650 and 600 K (200 cells). None of the three has a fold in the range.
+- Coarse grids invent multiplicity. On 50 cells of the default `bed_widths` (4.1 mm at the inlet) the same branch has four turning points, at 17,912, 16,248, 23,872 and 22,460 h$^{-1}$: the front sticks to a cell and then jumps to the next. The growth rate changes sign at them as at real folds, so only refinement shows that they are artefacts; on 100 cells of either grid they are gone.
+- Control with a real fold: with a feed at 500 K, below the operating range of 650–700 K, the front near the inlet is lost at a turning point, at 4023.1, 4026.2 and 4027.6 h$^{-1}$ on 200, 400 and 800 cells ($4029 \pm 2$, observed order 1.1), with $X = 0.740$ and the peak of 956.7 K at 14 mm. The growth rate passes through zero there ($-1.0 \times 10^{-4}$ and $+1.8 \times 10^{-4}$ s$^{-1}$ at the neighbouring points, 200 cells). Transients of 50,000 s from the ignited state keep the hot spot at 11.6 mm at 0.99 of this space velocity; at 1.01 it moves to 39 mm. Beyond the fold the front moves downstream at nearly constant GHSV into wider cells, where 200 cells give another turning point (4011 h$^{-1}$) that 400 cells do not. That part of the branch is not resolved, and the ignition point is not reported.
+- Coolant flow at 5000 h$^{-1}$ (800 cells), again without turning point, with growth rates below $-0.09$ s$^{-1}$ (100 cells):
+
+  | $G_c/G_{c,0}$ | $X_\mathrm{CO_2}$ | $S_\mathrm{CH_4}$ | peak $T$ [K] | outlet $T$, $T_c$ [K] | $\mathrm{Re}_c$ |
+  |---|---|---|---|---|---|
+  | 0.08 | 0.7085 | 0.676 | 969.3 | 932.1, 906.7 | 4–89 |
+  | 0.20 | 0.7148 | 0.786 | 969.2 | 900.7, 769.5 | 10–152 |
+  | 0.40 | 0.7293 | 0.861 | 969.0 | 873.0, 655.4 | 19–189 |
+  | 0.60 | 0.7432 | 0.900 | 968.9 | 854.2, 601.4 | 29–208 |
+  | 0.77 | 0.7544 | 0.921 | 968.8 | 841.1, 573.6 | 37–221 |
+
+  More salt cools the bed behind the front, where methanation is favoured by a lower temperature: the yield $X S$ rises from 0.479 to 0.695. The peak hardly responds, because the front is over within a few mm. Sun17 Fig. 10a also rises with the salt flow at 100 h, but for biogas at 2 bar and 10,000 h$^{-1}$, so the numbers are not comparable.
+- $\mathrm{Re}_c \le 350$ at every tabulated point, far from the jump of the coolant correlation at 2030 (§ 6.6); the benchmark marks rows that reach it. The salt leaves above the 773 K limit of its property table (§ 6.5) at 1000 h$^{-1}$ (788 K) and at $G_c/G_{c,0} = 0.08$ (907 K), where the fits are extrapolated.
+- Checks (`tests/test_continuation.py`, slow): the branch without fold and its values on 100 cells, transients from both starts at 1000 and 25,000 h$^{-1}$ on 40 cells within $10^{-6}$, the 500 K fold with its change of stability and a transient on each side, and the coolant study.

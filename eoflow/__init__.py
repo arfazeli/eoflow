@@ -8,6 +8,7 @@ jax.config.update("jax_enable_x64", True)
 from eoflow import sabatier
 from eoflow.bdf import BDFResult, bdf
 from eoflow.components import Component, Components, components
+from eoflow.continuation import Branch, continuation, growth_rate
 from eoflow.estimate import LMInfo, fisher_ci, implicit_jacobian, levenberg_marquardt, steady_grad
 from eoflow.flash import FlashResult, flash_pt
 from eoflow.flowsheet import (
@@ -41,6 +42,7 @@ from eoflow.units import (
 
 __all__ = [
     "BDFResult",
+    "Branch",
     "Component",
     "Components",
     "Diagnosis",
@@ -62,12 +64,14 @@ __all__ = [
     "bed_widths",
     "components",
     "consistent_init",
+    "continuation",
     "cp_ig",
     "cstr",
     "diagnose",
     "fisher_ci",
     "flash_drum",
     "flash_pt",
+    "growth_rate",
     "h_ig",
     "heater",
     "ideal_gas_model",
