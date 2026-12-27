@@ -230,7 +230,7 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 
 ## 6 Sabatier reactor
 
-Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py` (§ 6.1–6.6) and `eoflow/packed_bed.py` (§ 6.7–6.8). Assumptions are marked **[A]**.
+Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py` (§ 6.1–6.6) and `eoflow/packed_bed.py` (§ 6.7–6.9). Assumptions are marked **[A]**.
 
 ### 6.1 Species, reactions, signs
 
@@ -304,3 +304,50 @@ Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165
 - The unit has two inlets and two outlets, gas and coolant. The coolant is one pseudo-component of 1 kg/mol, so its flow is $G_c$ in kg/s.
 - `bed_streams` gives the inlets from the operating conditions, as differentiable functions: $F_{tf} = C_{tf} A_r L\, \mathrm{GHSV}$ with $C_{tf} = P_f/(RT_f)$ and GHSV in s$^{-1}$, hence $v_{gf} = \mathrm{GHSV}\, L/\varepsilon$; $G_c = r\, G_{c,0}$ with $G_{c,0} = y_{\mathrm{CO_2},f}\, \Delta H_\mathrm{III} F_{tf}/(C_{pc}(T_{cf}) \cdot 300\,\mathrm{K})$.
 - Base case ([example](../examples/sabatier_reactor.py)): $\mathrm{H_2 : CO_2} = 4$, $T_f = 650$ K **[A: the paper's range is 650–700 K]**, $T_{cf} = 415$ K, $P_f = 5$ bar, GHSV 5000 h$^{-1}$, $G_c/G_{c,0} = 0.4$. Extrapolated in the grid: $X_\mathrm{CO_2} = 0.7293$, peak 969.0 K about 7 mm from the inlet, outlet 873.0 K, coolant outlet 655.4 K; pressure drop 0.11 bar, $\mathrm{Re}_c$ 19–189.
+
+### 6.9 Deactivation runs
+
+- `bed_unit(..., deactivation=True)` makes the activity a state per cell, starting from `a` (1 by default). Gas and temperatures change in seconds to minutes and the activity in hours. The whole DAE is integrated directly, without a quasi-steady approximation.
+- Base case (§ 6.8) with fresh catalyst and the cold start of § 6.7. The catalyst at the hot spot dies first (activity 0.55 after 1 h, 0.06 after 5 h), and the hottest point moves from 9 mm at 1 h to 45 mm at 10 h while $X_\mathrm{CO_2}$ hardly changes. At about 14.5 h the reaction front leaves the inlet region, crosses the bed in about 0.3 h as a wave near 980 K, and $X_\mathrm{CO_2}$ falls from 0.72 to 0.31. Afterwards the bed is near 610–680 K except for a reaction zone at the outlet, which fades slowly.
+
+  | $t$ [h] | 1 | 5 | 10 | 14 | 20 | 50 | 100 |
+  |---|---|---|---|---|---|---|---|
+  | $X_\mathrm{CO_2}$ | 0.7292 | 0.7286 | 0.7274 | 0.7258 | 0.310 | 0.307 | 0.301 |
+  | outlet $T$ [K] | 873.1 | 873.9 | 875.3 | 877.1 | 781 | 777 | 772 |
+
+  Values on 3200 cells. ![Deactivation run](../benchmarks/sabatier_deactivation.png)
+- Grid: `bed_widths(n)` puts cells with a density proportional to $1/(z/L + 0.02) + 8$. The inlet-clustered grid of § 6.7 is too coarse downstream once the front moves. Refinement on `bed_widths`:
+
+  | cells | $X_\mathrm{CO_2}$, 10 h | $X_\mathrm{CO_2} < 0.4$ from [h] | $X_\mathrm{CO_2}$, 100 h |
+  |---|---|---|---|
+  | 200 | 0.72723 | 14.66 | 0.288 |
+  | 400 | 0.72735 | 14.81 | 0.328 |
+  | 800 | 0.72738 | 14.86 | 0.307 |
+  | 1600 | 0.72739 | 14.87 | 0.302 |
+  | 3200 | 0.72740 | 14.88 | 0.301 |
+
+  Before the front leaves, the observed order is 1.8 and 200 cells are enough. The state after it depends on how the front is resolved while it crosses the bed: on 60 cells it leaves only after 20 h and the bed goes out completely ($X = 0.04$). Quote it from 800 cells or more. A nearly uniform grid (1600 cells, density $1/(z/L + 0.02) + 30$) gives 14.86 h and 0.307. The time tolerance changes $X$ at 100 h by $10^{-3}$ on 800 cells (rtol $10^{-5}$ to $10^{-6}$). Together: $14.88 \pm 0.02$ h and $0.300 \pm 0.007$.
+- `eoflow.bdf` uses dense matrices, so its cost grows steeply with the number of cells: 100 h take 24 s on 60 cells (7225 steps), 113 s on 100 (10,428 steps), and more than 590 s on 200, with compilation. The fine grids are solved by SUNDIALS IDAS on a second implementation of the bed in CasADi (`benchmarks/sabatier_idas.py`) with a sparse Jacobian.
+- The time scale rests on the reading of $k_{d0}$ in § 6.3. While the gas is quasi-steady, multiplying $k_{d0}$ by a factor divides all times above by it.
+- Against Sun17, feed at 650 K, 5 bar, $G_c/G_{c,0} = 0.4$, no parameter adjusted. The paper's values are read from its plots, to about 0.01 in $y$, 0.02 in $X$ and 10 K. Ours are on 800 cells; those at 10 h agree with 400 cells to the digits shown. The paper reports no conversion for Fig. 2; it follows from $y$ by Sun17 Eq. 25.
+
+  | case | | $X_\mathrm{CO_2}$ | $S_\mathrm{CH_4}$ | peak $T$ [K] | outlet $T$, $T_c$ [K] |
+  |---|---|---|---|---|---|
+  | Fig. 2a: 1000 h$^{-1}$, 10 h | Sun17 | 0.94 | 1.0 | 875 | 642, 650 |
+  | | here | 0.798 | 0.967 | 938 | 799, 790 |
+  | Fig. 2b: 1000 h$^{-1}$, 10,000 h | Sun17 | 0.78 | 1.0 | 765 | 677, 677 |
+  | | here | 0.14 | 0.99 | 665 | 579, 548 |
+  | Fig. 3a: 25,000 h$^{-1}$, start of the curve (100–300 h) | Sun17 | 0.78 | 0.98 | | |
+  | | here, 100 h | 0.254 | 0.883 | 812 | 752, 484 |
+  | Fig. 3a: 25,000 h$^{-1}$, 10,000 h | Sun17 | 0.56 | 0.98 | | |
+  | | here | 0.094 | 0.886 | 721 | 633, 464 |
+
+  The paper's figures are not reproduced.
+  - Fig. 2a contradicts the paper's own heat balance. At $X = 0.94$ the reaction releases $0.2 \cdot 0.94 \cdot 164.9 = 31$ kJ per mol of feed. By Sun17 Eq. 29 the salt at 0.4 $G_{c,0}$ takes up 44 J/K per mol of feed, hence 10 kJ from 415 to 650 K, the gas leaves at its feed temperature, and the heat loss at 0.01 W/(m$^2$ K) is negligible. Both outlets are at methanation equilibrium at their own temperature ($p_\mathrm{CO_2} p_\mathrm{H_2}^4 / (p_\mathrm{CH_4} p_\mathrm{H_2O}^2)$ is $1.9 \times 10^{-4}$ against $K_\mathrm{III}(650\,\mathrm{K}) = 2.2 \times 10^{-4}$ bar$^2$ in the paper, 0.136 against 0.136 here), so the different conversions follow from the different temperatures. As a diagnostic only, three times the salt flow ($1.2\, G_{c,0}$) gives $y = (0.018, 0.073, 0.000, 0.606, 0.303)$ and 636 K here, against $(0.02, 0.08, 0, 0.60, 0.30)$ and 642 K in the paper, still with a hotter peak (936 K).
+  - The slow decline over 10,000 h is not explained. Here the front at 1000 h$^{-1}$ is lost between 30 and 100 h, and also with the larger salt flow ($X = 0.04$ at 1000 h). A lower hot spot slows deactivation, but the 60 K difference is a factor of about 5 in $k_d$, not enough.
+  - In our balances the bed gives off heat over the outer tube surface and the salt receives it over the inner one with the same $U_{w,HE}$ (§ 6.6), so the salt receives $D_c/(D_c + 2 d_w) = 5/6$ of it. This moves the outlet temperatures in the direction of the paper and does not explain the difference.
+- Against a 2022 course project on the same type of reactor (10 bar, 1000 h$^{-1}$, $T_f = 673$ K, $T_{cf} = 550$ K, 0.1 $G_{c,0}$, $d_p = 5$ mm, 9 tubes, $\varepsilon = 0.5$, $\rho_s = 1274$ kg/m$^3$), as a sanity check: it reports $X = 0.87$, peak 845 K and outlet 765 K at 50 h, and this model with fresh catalyst gives 0.735, 1016 K and 974 K. The project uses other rate constants, another deactivation law, a pressure profile fixed in advance and a heat loss 1000 times larger, 10 W/(m$^2$ K). Its heat balance has the same gap: 29 kJ per mol of feed released, about 5 kJ taken up by gas and salt and 2 kJ lost.
+- Checks (`tests/test_reactor_transient.py`, `benchmarks/sabatier_deactivation.py`):
+  - The CasADi model, which shares only the property fits, has the same right-hand side at random states to $10^{-12}$ relative.
+  - 100 h on 60 cells, `bdf` at rtol = atol = $10^{-5}$ against IDAS at $10^{-7}$: largest differences $1 \times 10^{-5}$ in $X_\mathrm{CO_2}$, 0.03 K in $T$ and $1.2 \times 10^{-4}$ in $a$, across the loss of the front. The activity stays in $[0, 1]$ and does not increase in any cell.
+  - $dX_\mathrm{CO_2}/dT_f$ by forward mode through `bdf` on 40 cells against central differences of the IDAS model: $-4.665 \times 10^{-5}$ K$^{-1}$ at 10 h (relative difference $10^{-6}$) and $9.45 \times 10^{-4}$ K$^{-1}$ at 100 h ($8 \times 10^{-4}$). These are derivatives of the 40-cell model.

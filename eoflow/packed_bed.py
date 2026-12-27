@@ -195,9 +195,23 @@ def bed_streams(*, GHSV, T_f, P_f, T_cf, coolant_ratio, y=(0.2, 0.8, 0.0, 0.0, 0
     return Stream(T_f, P_f, F * y), Stream(T_cf, P_c, (coolant_ratio * G_c0)[None])
 
 
-def bed_unit(name, ins, outs, n_cells, gas, *, stretch=4.0, T_init=550.0, a=1.0, **bed):
+def bed_widths(n_cells, inlet=0.02, uniform=8.0):
+    """Cell widths over L for runs with deactivation, to pass to `bed_unit` as `widths`.
+
+    The number of cells per length is proportional to 1 / (z + inlet) + uniform, z over L. The
+    front leaves the inlet as the catalyst deactivates and can cross the whole bed, so no region
+    may be coarse (§ 6.9).
+    """
+    z = jnp.linspace(0.0, 1.0, 100_001)
+    count = jnp.log1p(z / inlet) + uniform * z
+    return jnp.diff(jnp.interp(jnp.linspace(0.0, count[-1], n_cells + 1), count, z))
+
+
+def bed_unit(name, ins, outs, n_cells, gas, *, stretch=4.0, T_init=550.0, a=1.0,
+             deactivation=False, **bed):  # fmt: skip
     """`Unit` of `packed_bed` filled with gas of composition and pressure of the stream `gas` at
-    T_init, the initial condition of § 6.7. `bed` overrides `BED`; `a` is the activity.
+    T_init, the initial condition of § 6.7. `bed` overrides `BED`; `a` is the activity, held at
+    this value, or its initial value if `deactivation` makes it a state (§ 6.9).
 
     The faces are at z/L = expm1(stretch s) / expm1(stretch), s uniform, to resolve the reaction
     front of a few particle diameters at the inlet. stretch = 0 gives a uniform grid. A thermal
@@ -211,8 +225,8 @@ def bed_unit(name, ins, outs, n_cells, gas, *, stretch=4.0, T_init=550.0, a=1.0,
         "T": full(T_init),
         "Tc": full(T_init),
     }
-    p = {**BED, "reactions": sab.REACTIONS, "a": jnp.broadcast_to(a, n_cells),
-         "widths": jnp.diff(faces), **bed, "P": full(gas.P)}  # fmt: skip
+    p = {**BED, "reactions": sab.REACTIONS, "widths": jnp.diff(faces), **bed, "P": full(gas.P)}
+    (states if deactivation else p)["a"] = jnp.broadcast_to(jnp.asarray(a, jnp.float64), n_cells)
     return Unit(name, packed_bed, tuple(ins), tuple(outs), p, free=("P",), states=states)
 
 
