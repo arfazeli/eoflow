@@ -239,7 +239,7 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 
 ## 6 Sabatier reactor
 
-Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py` (§ 6.1–6.6) and `eoflow/packed_bed.py` (§ 6.7–6.10). Assumptions are marked **[A]**.
+Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py` (§ 6.1–6.6) and `eoflow/packed_bed.py` (§ 6.7–6.11). Assumptions are marked **[A]**.
 
 ### 6.1 Species, reactions, signs
 
@@ -395,3 +395,44 @@ Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165
   More salt cools the bed behind the front, where methanation is favoured by a lower temperature: the yield $X S$ rises from 0.479 to 0.695. The peak hardly responds, because the front is over within a few mm. Sun17 Fig. 10a also rises with the salt flow at 100 h, but for biogas at 2 bar and 10,000 h$^{-1}$, so the numbers are not comparable.
 - $\mathrm{Re}_c \le 350$ at every tabulated point, far from the jump of the coolant correlation at 2030 (§ 6.6); the benchmark marks rows that reach it. The salt leaves above the 773 K limit of its property table (§ 6.5) at 1000 h$^{-1}$ (788 K) and at $G_c/G_{c,0} = 0.08$ (907 K), where the fits are extrapolated.
 - Checks (`tests/test_continuation.py`, slow): the branch without fold and its values on 100 cells, transients from both starts at 1000 and 25,000 h$^{-1}$ on 40 cells within $10^{-6}$, the 500 K fold with its change of stability and a transient on each side, and the coolant study.
+
+### 6.11 Estimation of deactivation and rate parameters
+
+- `benchmarks/sabatier_estimation.py`: synthetic measurements from transient runs with deactivation (§ 6.9), fitted with the tools of § 5.2 through `bdf` and its forward sensitivities (§ 2.5). No change to `eoflow` is needed: a unit function around `packed_bed` takes the parameter vector as a numeric unit parameter, passes the rate constants on as `k`, and scales $\partial_t a$, which is linear in $k_d$.
+- Experiments: three runs of 10 h with fresh catalyst, feed at 700 K, $G_c/G_{c,0} = 0.4$, at (25,000 h$^{-1}$, 10 bar), (15,000 h$^{-1}$, 10 bar) and (25,000 h$^{-1}$, 5 bar). The bed is preheated to 700 K; from the 550 K of § 6.7 the start-up takes four times the steps.
+- Measurements at 0.5, 1, 2, 3, 4, 6, 8 and 10 h: CO2, CO and CH4 mole fractions of the dried product ($\sigma = 0.002$; H2 is the balance) and six bed thermocouples at 20, 50, 100, 200, 400 and 700 mm ($\sigma = 1$ K). $m = 216$, independent normal noise with known $\sigma$. The positions of the thermocouples are taken as exact.
+- Parameters: $k(T) = \exp[\ln k_\mathrm{ref} - e\,(T_\mathrm{ref}/T - 1)]$ with $e = E/(R T_\mathrm{ref})$, $T_\mathrm{ref} = 980$ K for the deactivation and 950 K for the others. At 980 K the correlation of $\ln k_{d,\mathrm{ref}}$ and $e_d$ is $-0.06$; at 950 K it is $-0.85$. For the seven estimated parameters $\kappa(J/\sigma)$ is 484, against 988 with $(\ln A, e)$.
+- Identifiability, from $J/\sigma$ at the truth, before any fit (95 % half-widths by `fisher_ci`):
+
+  | free parameters | rank | $\kappa$ | result |
+  |---|---|---|---|
+  | all 16 constants of § 6.2 and 6.3 | 16 | $9.5 \times 10^4$ | the constants of CO, H2 and CH4 adsorption are undetermined ($\pm 3.9$, $\pm 120$, $\pm 5.2$ in $\ln K$), $\ln K_\mathrm{H_2O}$ $\pm 0.71$; $\ln k_\mathrm{I}$ and $\ln k_\mathrm{II}$ only $\pm 1.1$ |
+  | deactivation and reactions, 8 | 8 | 858 | $E_\mathrm{II}$ $\pm 34\,\%$, the others at most $\pm 0.20$ in $\ln k$ and $\pm 9\,\%$ in $E$ |
+  | without $E_\mathrm{II}$, 7 | 7 | 484 | estimated, table below |
+
+  Full rank here does not mean identifiable. **The eight adsorption constants and $E_\mathrm{II}$ are not estimated** but fixed at their values in § 6.2, so the intervals of the others hold only if those values are right. In real data an error in them would bias the rate constants. $k_{d0}$ and $E_d$ depend on them little: with all 16 free their half-widths are 0.025 and 0.57.
+- Data: the CasADi/IDAS model (§ 6.9) on 400 cells at rtol $10^{-6}$; 800 cells change it by at most $0.003\,\sigma$. It has its own code and integrator but the same equations, finite-volume scheme and property fits, so errors of the model itself are not tested.
+- Grid of the fitted model: `bed_widths(50, inlet=0.005, uniform=2)`. Largest difference from the 400-cell data, and largest shift of an estimate over its half-width (linearized, $J^+ \Delta y$):
+
+  | cells | gas [$\sigma$] | $T$ [$\sigma$] | shift |
+  |---|---|---|---|
+  | 40 | 0.063 | 0.20 | 0.20 ($\ln k_d$) |
+  | 50 | 0.039 | 0.09 | 0.09 ($\ln k_d$) |
+  | 50, `bdf` at rtol $10^{-5}$ (the fitted model) | 0.055 | 0.09 | 0.05 ($\ln k_d$) |
+  | 60 | 0.028 | 0.06 | 0.05 ($\ln k_\mathrm{III}$) |
+  | 40, default `bed_widths` | 2.1 | 17 | 10 |
+  | 50, default `bed_widths` | 16 | 111 | not meaningful |
+
+  A fit to the noise-free 400-cell data gives the shift of the third row (0.05). The default grading, made for the runs of § 6.9, is not usable here with so few cells.
+- Fit: `levenberg_marquardt` on the deviations from the first guess over approximate half-widths, `tol` $10^{-3}$. With the parameters themselves as unknowns the stopping test is dominated by the largest of them and the iteration continues in the integration noise (0.005 half-widths). From a guess 0.2 off in every $\ln k$ and 5 % off in every $E$ the first dataset converges, through trial points far from the data ($\tfrac12\|r\|^2$ up to $3 \times 10^5$, 107 at the end on 40 cells). Its estimate is the first guess for all datasets.
+- Coverage over 100 seeded datasets (seeds `[20261226, i]`); the central 99 % band of $\mathrm{Binomial}(100, 0.95)$ is $[89, 100]$. No fit failed; a failed fit would count as a miss.
+
+  | | $\ln k_{d,\mathrm{ref}}$ | $E_d$ | $\ln k_\mathrm{I,ref}$ | $\ln k_\mathrm{II,ref}$ | $\ln k_\mathrm{III,ref}$ | $E_\mathrm{I}$ | $E_\mathrm{III}$ | joint |
+  |---|---|---|---|---|---|---|---|---|
+  | truth ($k$ in the units of § 6.2, 1/s for $k_d$; $E$ in kJ/mol) | $-6.665$ | 178.0 | 5.111 | 5.515 | 3.208 | 240.1 | 243.9 | |
+  | 95 % half-width | 0.0079 | 3.1 | 0.19 | 0.14 | 0.13 | 15.6 | 6.0 | |
+  | covered, 50 cells | 92 | 95 | 96 | 95 | 98 | 94 | 96 | 96 |
+  | covered, 40 cells | 88 | 95 | 98 | 96 | 98 | 93 | 97 | 95 |
+
+  The first study used 40 cells, and $\ln k_d$ fell outside the band. Its mean deviation, $+0.21 \pm 0.05$ half-widths, agrees with the linearized shift of 0.16 for `bdf` on 40 cells. The grid was refined for that reason and the same datasets fitted again; the mean deviation is then $+0.10 \pm 0.05$, with 0.05 predicted.
+- Checks (`tests/test_reactor_estimation.py`): the fitted model has the same right-hand side as the CasADi model at perturbed parameters to $10^{-11}$ relative (fast suite). Slow: `jacfwd` through `bdf` against central differences of the IDAS model on the same grid, for the first run, at most $1.4 \times 10^{-3}$ of the largest entry of each column; rank, half-widths and grid shift of the design; the first six datasets.

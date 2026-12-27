@@ -58,10 +58,11 @@ def _divergence(c, faces, flux_in, u, D, dz, mid):
     return (J[1:] - J[:-1]) / dz, J[n]
 
 
-def bed_dae(widths, *, GHSV, T_f, P_f, T_cf, coolant_ratio):
+def bed_dae(widths, *, GHSV, T_f, P_f, T_cf, coolant_ratio, factors=lambda T: (1, 1, 1, 1)):
     """CasADi DAE with states x = [C (by species), T, Tc, a] and algebraic pressures z = P.
 
     Also returns the function (x, z) -> (X_CO2, outlet temperature). Laminar coolant, L = 1 m.
+    `factors(T)` multiplies the rate constants of reactions I-III and of the deactivation.
     """
     n, dz = len(widths), np.asarray(widths)
     mid = (dz[1:] + dz[:-1]) / 2
@@ -89,6 +90,8 @@ def bed_dae(widths, *, GHSV, T_f, P_f, T_cf, coolant_ratio):
     k1 = 2.246 * 4.225e15 / 3.6 * ca.exp(-240.1e3 / RT)
     k2 = 2.246 * 1.955e6 / 3.6 * ca.exp(-67.13e3 / RT)
     k3 = 2.246 * 1.020e15 / 3.6 * ca.exp(-243.9e3 / RT)
+    *f, f_d = factors(T)
+    k1, k2, k3 = k1 * f[0], k2 * f[1], k3 * f[2]
     K1, K2 = 1.198e13 * ca.exp(-26830 / T), 1.767e-2 * ca.exp(4400 / T)
     den = 1 + 8.23e-5 * ca.exp(70.65e3 / RT) * co + 6.12e-9 * ca.exp(82.9e3 / RT) * h2
     den += 6.65e-4 * ca.exp(38.28e3 / RT) * ch4 + 1.77e5 * ca.exp(-88.68e3 / RT) * h2o / h2
@@ -138,7 +141,7 @@ def bed_dae(widths, *, GHSV, T_f, P_f, T_cf, coolant_ratio):
     cap = eps * rho * cp + (1 - eps) * rho_s * (1044.6 + 0.1742 * T - 2.796e7 / T**2)
     q_c, _ = heat(Tc, T_cf, G * _poly(_SALT[0], T_cf), G * cp_c, lam_c)
     ode += [q / cap, (q_c + U * 4 / D_c * (T - Tc)) / (rho_c * cp_c)]
-    ode.append(-2.35e8 / 60 * ca.exp(-178e3 / RT) * ch4 / h2 * a)
+    ode.append(-2.35e8 / 60 * f_d * ca.exp(-178e3 / RT) * ch4 / h2 * a)
 
     dP = -150 * (1 - eps) ** 2 * mu * us / (d_p**2 * eps**3)
     s = dz / 2 * (dP - 1.75 * (1 - eps) * rho_m * us**2 / (d_p * eps**3))
