@@ -234,9 +234,8 @@ def test_salt_fits_vs_datasheet():
 def test_areas_reproduce_sun17_table1():
     A_r, A_c, a_rhe, a_che, a_rhl = sb.areas(0.2, 0.02, 0.002, 13)
     np.testing.assert_allclose([A_r * 1.0, A_c * 1.0], [0.0255, 0.0041], atol=5e-5)  # L = 1 m
-    np.testing.assert_allclose(a_che, 200.0)
-    # Wall areas over bed volume, from the circumferences directly.
-    np.testing.assert_allclose(a_rhe * A_r, 13 * np.pi * 0.024)
+    # Wall areas per length from the circumferences directly: both sides use the outer tube surface.
+    np.testing.assert_allclose([a_rhe * A_r, a_che * A_c], 13 * np.pi * 0.024)
     np.testing.assert_allclose(a_rhl * A_r, np.pi * 0.2)
 
 

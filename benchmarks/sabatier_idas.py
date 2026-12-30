@@ -140,7 +140,7 @@ def bed_dae(widths, *, GHSV, T_f, P_f, T_cf, coolant_ratio, factors=lambda T: (1
     q -= U * N * np.pi * (D_c + 2 * d_w) / A_r * (T - Tc) + 0.01 * np.pi * D_r / A_r * (T - 298.0)
     cap = eps * rho * cp + (1 - eps) * rho_s * (1044.6 + 0.1742 * T - 2.796e7 / T**2)
     q_c, _ = heat(Tc, T_cf, G * _poly(_SALT[0], T_cf), G * cp_c, lam_c)
-    ode += [q / cap, (q_c + U * 4 / D_c * (T - Tc)) / (rho_c * cp_c)]
+    ode += [q / cap, (q_c + U * 4 * (D_c + 2 * d_w) / D_c**2 * (T - Tc)) / (rho_c * cp_c)]
     ode.append(-2.35e8 / 60 * f_d * ca.exp(-178e3 / RT) * ch4 / h2 * a)
 
     dP = -150 * (1 - eps) ** 2 * mu * us / (d_p**2 * eps**3)

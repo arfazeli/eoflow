@@ -71,7 +71,7 @@ def test_100_h_run_vs_idas():
 
 @pytest.mark.slow
 def test_late_time_grid_study():
-    # At 10 h the hottest cell has moved from 9 to 45 mm; blow-off is at about 14.9 h.
+    # At 10 h the hottest cell has moved from 10 to 45 mm; blow-off is at about 14.9 h.
     hours = np.unique(np.concatenate([[1.0, 10.0], np.arange(13.5, 19.0, 0.01), [100.0]]))
     rows, last = [], []
     for n in (200, 400, 800):
@@ -84,7 +84,7 @@ def test_late_time_grid_study():
     print("observed order", np.log2(steps[0] / steps[1]))
     assert np.all(steps[1] < 0.5 * steps[0])
     assert np.all(steps[1] < [5e-5, 0.06, 0.06])
-    assert 0.29 < last[-1] < 0.32  # 0.301 on 3200 cells
+    assert 0.215 < last[-1] < 0.23  # 0.222 on 3200 cells
 
 
 @pytest.mark.slow

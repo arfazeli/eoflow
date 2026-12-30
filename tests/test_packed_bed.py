@@ -182,8 +182,7 @@ def plug_flow(z, a=1.0):
         q = U * 13 * np.pi * 0.024 * (T - Tc)  # W/m
         heat = -(206.1e3 * r1 - 41.2e3 * r2 + 164.9e3 * r3)
         dT = (heat - (q + 0.01 * np.pi * 0.2 * (T - 298.0)) / Ar) / (eps * rho * cp * v)
-        # The coolant-side area is that of the inner tube surface
-        dTc = U * 13 * np.pi * 0.02 * (T - Tc) / (G * cpc)
+        dTc = q / (G * cpc)
         us = eps * v
         dP = -150 * (1 - eps) ** 2 * mu * us / (dp**2 * eps**3)
         dP -= 1.75 * (1 - eps) * rho_m * us**2 / (dp * eps**3)
@@ -248,6 +247,37 @@ def test_base_case_steady_balances_and_diagnostics(base):
     ins = (S["feed"], replace(S["coolant"], n=20.0 * S["coolant"].n))
     outs = tuple(S[k] for k in OUTS)
     assert not bed_report(ins, outs, {**unit.p, "P": own["P"]}, own)["laminar"]
+
+
+def test_heat_given_off_by_the_bed_reaches_the_coolant(base):
+    S, own, unit = base
+    rep, w = report(S, own, unit), np.asarray(unit.p["widths"])  # L = 1 m
+    T, Tc, P = (np.asarray(own[k]) for k in ("T", "Tc", "P"))
+    A_r = np.pi / 4 * (0.2**2 - 13 * 0.024**2)
+    C_t = np.asarray(own["C"]).sum(axis=1)
+    cp = np.sum(np.asarray(own["C"]) * np.asarray(jax.vmap(sabatier.gas_cp)(own["T"])), axis=1) / C_t  # fmt: skip
+    C_f = BASE["P_f"] / (8.314462618 * BASE["T_f"])
+    m = BASE["GHSV"] * C_t / C_f * P / (8.314462618 * T) * cp  # W/(m2 K), as in § 6.7
+
+    # Bed side: heat of reaction from the outlet flows, less the heat kept by the gas and the loss.
+    co, ch4 = S["product"].n[2], S["product"].n[4]
+    released = 164.9e3 * ch4 - 41.2e3 * co
+    # The feed is heated to the inlet face at its own heat capacity: m_f (T_in - T_f) = k dT/dz.
+    m_f = float(S["feed"].n @ sabatier.gas_cp(BASE["T_f"])) / A_r
+    k = 2.0 * m[0] / float(rep["Pe_h"][0]) / w[0]
+    T_in = (m_f * BASE["T_f"] + k * T[0]) / (m_f + k)
+    T_path = np.concatenate([[T_in], T, [S["product"].T]])
+    m_path = np.concatenate([m[:1], m, m[-1:]])
+    gas = m_f * (T_in - BASE["T_f"]) + np.sum(0.5 * (m_path[1:] + m_path[:-1]) * np.diff(T_path))
+    gas *= A_r
+    loss = 0.01 * np.pi * 0.2 * np.sum(w * (T - 298.0))
+    # Exchange term of the bed balance, U from the Stanton number, and the enthalpy rise of the salt.
+    exchange = A_r * np.sum(np.asarray(rep["St"]) * m * (T - Tc) * w)
+    Tcs = np.linspace(BASE["T_cf"], float(S["coolant_out"].T), 201)
+    duty = float(S["coolant"].n[0]) * np.trapezoid(np.asarray(sabatier.salt_cp(Tcs)), Tcs)
+    print("W: released", released, "gas", gas, "loss", loss, "exchange", exchange, "duty", duty)
+    np.testing.assert_allclose(released - gas - loss, exchange, rtol=1e-8)
+    np.testing.assert_allclose(duty, exchange, rtol=1e-4)  # 5/6 with the inner surface in the salt
 
 
 def test_activity_as_a_state(base):
@@ -324,7 +354,7 @@ def test_long_transient_reaches_the_newton_steady_state(base):
     # Newton starts from the 25-cell solution, not from this transient.
     streams, unit = plant(40)
     S_newton, own, _ = steady(streams, unit, base[1])
-    S, late, _ = transient(streams, unit, 5000.0, 1e-5, 1e-5)
+    S, late, _ = transient(streams, unit, 5000.0, 1e-6, 1e-6)  # what is left scales with rtol
     for k in ("C", "T", "Tc", "P"):
         err = np.max(np.abs(late[k] / own[k] - 1.0))
         print(k, "largest relative difference", err)
@@ -350,7 +380,7 @@ def test_grid_study(base):
         np.array(rows[-1]) + (rows[-1] - np.array(rows[-2])) / 3,
     )
     assert np.all(np.abs(order - 2.0) < 0.15)
-    assert np.all(steps[-1] / 3.0 < [2e-5, 0.02, 0.02, 0.01])  # error left at 400 cells
+    assert np.all(steps[-1] / 3.0 < [2e-5, 0.02, 0.02, 0.012])  # error left at 400 cells
 
 
 @pytest.mark.slow

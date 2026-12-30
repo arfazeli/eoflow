@@ -90,8 +90,8 @@ def test_reactor_branch_has_no_turning_point():
     reports = [b.report(y, v) for y, v in zip(ys, lams)]
     # Grid-converged values (400 and 800 cells).
     X, T_out = ([float(r[k]) for r in reports] for k in ("X_CO2", "T_out"))
-    np.testing.assert_allclose(X, [0.8011, 0.7644, 0.7293, 0.7107, 0.6944], atol=3e-4)
-    np.testing.assert_allclose(T_out, [796.2, 831.7, 873.0, 904.6, 915.1], atol=0.3)
+    np.testing.assert_allclose(X, [0.7766, 0.7525, 0.7258, 0.7100, 0.6944], atol=3e-4)
+    np.testing.assert_allclose(T_out, [819.9, 844.7, 878.5, 906.7, 915.8], atol=0.3)
     assert all(r["laminar"] for r in reports)
 
 
@@ -123,5 +123,7 @@ def test_coolant_flow_study():
     assert br.success and br.fold_lam.size == 0
     r = [b.report(u, v) for u, v in zip(br.u, br.lam)]
     X, S = (np.array([float(v[k]) for v in r]) for k in ("X_CO2", "S_CH4"))
-    assert np.all(np.diff(X) > 0) and np.all(np.diff(S) > 0) and all(v["laminar"] for v in r)
-    np.testing.assert_allclose([X[0], X[-1]], [0.7085, 0.7544], atol=3e-4)
+    assert np.all(np.diff(S) > 0) and np.all(np.diff(X * S) > 0) and all(v["laminar"] for v in r)
+    # The equilibrium conversion is lowest near 934 K, the outlet temperature at a ratio of 0.09.
+    assert np.all(np.diff(X[np.asarray(br.lam) > 0.1]) > 0) and X.min() > 0.7083
+    np.testing.assert_allclose([X[0], X[-1]], [0.7085, 0.7501], atol=3e-4)
