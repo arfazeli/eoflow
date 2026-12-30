@@ -55,6 +55,15 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 - Consistency for DAEs: `y0` is fixed by the caller; if `p` enters `g`, pass a consistent `z0(p)` to get the consistent initial sensitivity. The algebraic tangent satisfies the differentiated constraint `g_x S_x + g_z S_z + g_p = 0` to corrector tolerance.
 - Cost: one `jacfwd` integration carries `n_p` tangents through the same loop (no extra steps, factorizations or Jacobians).
 
+### 2.6 Continuation and stability
+
+- `continuation(F, u0, lam0, lam_end, *, u_scale=1, lam_scale=1, ds, ds_min, ds_max, max_steps, cos_min, **newton_kw) -> Branch(u, lam, dlam, fold_u, fold_lam, success)` follows the solutions of $F(u, \lambda) = 0$, first towards `lam_end`, until $\lambda$ leaves the interval. The last point lies on its end.
+- With $v = u/u_\mathrm{scale}$, $\mu = \lambda/\lambda_\mathrm{scale}$ and $\langle a, b\rangle = \tfrac1n \sum a_{v,i} b_{v,i} + a_\mu b_\mu$, a step solves $F = 0$ together with $\langle t, w - w_0\rangle = \Delta s$ by § 2.2 Newton from $w_0 + \Delta s\, t$. The tangent $t$ has unit norm and keeps its orientation through $\langle t_\mathrm{old}, t\rangle > 0$. The bordered system stays regular at a simple fold. Rows are scaled by $1/\max_j |J_{ij}|$ (§ 4.3).
+- $\Delta s$ is halved when Newton fails or when $\langle t_\mathrm{old}, t\rangle \le$ `cos_min` (0.9), and grows by 1.5 on nearly straight parts. Below `ds_min` or after `max_steps`, `success` is false and the points found are returned.
+- Turning points are where the $\lambda$ component `dlam` of $t$ changes sign. They are located by regula falsi on $\Delta s$ to $|t_\mu| < 10^{-7}$, so the error in $\lambda$ is of order $t_\mu^2$. Two folds within one step can be missed; the limit on the turn of $t$ guards against it. Branches not connected to the start are not found.
+- `growth_rate(F, u, lam, n_diff=None)` is the largest real part of the eigenvalues of $\partial F/\partial u$, for a DAE in the § 2.1 form of $J_{xx} - J_{xz} J_{zz}^{-1} J_{zx}$. Negative means stable. The sign of `dlam` shows a change of stability at folds only.
+- Checks: for a stirred tank with $\mathrm{Da} = \frac{x}{1-x} e^{-Bx}$, $B = 8$, both folds equal $x(1 - x) = 1/B$ and their $\ln \mathrm{Da}$ to $10^{-10}$, the branch follows the closed form to $10^{-8}$, and the growth rate equals $\max(-1, Bx - 1/(1-x))$, positive between the folds only. A cooled tank that loses stability without a fold has the growth rate of its closed-form trace and determinant, also with the rate as an algebraic unknown. A branch that ends in the interval reports `success` false.
+
 ## 3 Thermodynamics
 
 ### 3.1 Component data
@@ -230,7 +239,7 @@ Rules the code follows. Code comments cite these sections (`§ 2.3` etc.).
 
 ## 6 Sabatier reactor
 
-Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py`. Assumptions are marked **[A]**.
+Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165–177 ("Sun17"), with kinetic constants from Xu & Froment, AIChE J. 35 (1989) 88–96 ("XF89"). Code: `eoflow/sabatier.py` (§ 6.1–6.6) and `eoflow/packed_bed.py` (§ 6.7–6.11). Assumptions are marked **[A]**.
 
 ### 6.1 Species, reactions, signs
 
@@ -272,7 +281,158 @@ Reference model: D. Sun, F.M. Khan, D.S.A. Simakov, Chem. Eng. J. 329 (2017) 165
 
 ### 6.6 Geometry and transport closures (Sun17 Eqs. 20–24)
 
-- Areas: $A_r = \tfrac{\pi}{4}(D_r^2 - N (D_c + 2 d_w)^2)$, $A_c = N \tfrac{\pi}{4} D_c^2$; $a_{r,HE} = N\pi(D_c + 2d_w)/A_r$, $a_{c,HE} = 4/D_c$, $a_{r,HL} = \pi D_r/A_r$ **[A: outer tube surface on the bed side]**. $A_r L$ and $A_c L$ reproduce $V_r = 0.0255$ and $V_c = 0.0041$ m$^3$ of Sun17 Table 1.
+- Areas: $A_r = \tfrac{\pi}{4}(D_r^2 - N (D_c + 2 d_w)^2)$, $A_c = N \tfrac{\pi}{4} D_c^2$; $a_{r,HE} = N\pi(D_c + 2d_w)/A_r$, $a_{c,HE} = N\pi(D_c + 2d_w)/A_c$, $a_{r,HL} = \pi D_r/A_r$ **[A: outer tube surface on both sides]**. Sun17 uses one $U_{w,HE}$ in both balances and gives no formula for the two ratios. The heat that leaves the bed must reach the salt, $A_r a_{r,HE} = A_c a_{c,HE}$, so both need the same surface; with the inner one for the salt ($4/D_c$) 1/6 of the heat would be lost. $A_r L$ and $A_c L$ reproduce $V_r = 0.0255$ and $V_c = 0.0041$ m$^3$ of Sun17 Table 1.
 - $D_{ae} = \varepsilon(D_m/\tau_b + 0.5\, d_p v_g)$ with $\tau_b = \varepsilon^{-0.5}$; $k_{ae} = \lambda_g (8 + 0.05\,\mathrm{Re}_p^{1.09})$; $h_{wr} d_p/\lambda_g = 24 + 0.34\,\mathrm{Re}_p^{0.77}$, with $\mathrm{Re}_p = \rho_m v_g d_p / \mu_g$ on the mass density **[A]**.
 - $h_{wc} D_c/\lambda_c$: $3.66 + 0.065\,\mathrm{Gz}/(1 + 0.04\,\mathrm{Gz}^{2/3})$ with $\mathrm{Gz} = \mathrm{Re}_c \mathrm{Pr}_c D_c/L$ for $\mathrm{Re}_c < 2030$; $0.012(\mathrm{Re}_c^{0.87} - 280)\mathrm{Pr}_c^{0.4}[1 + (D_c/L)^{2/3}]$ up to 4000; $0.027\,\mathrm{Re}_c^{0.8}\mathrm{Pr}_c^{1/3}$ above. The branches do not join continuously. Checks: laminar within 3 % of Hausen (0.0668), turbulent within 20 % of Gnielinski. The base case (5 bar, GHSV 5000 h$^{-1}$, $G_c/G_{c,0} = 0.4$) has $\mathrm{Re}_c \approx 18$, but GHSV 25,000 h$^{-1}$ at 20 bar with 700 K salt reaches $\mathrm{Re}_c \approx 9000$, so the upper corner of Sun17 Table 2 is not laminar.
 - $U_{w,HE} = (1/h_{wr} + d_w/\lambda_w + 1/h_{wc})^{-1}$.
+
+### 6.7 Balance equations and discretization (Sun17 Eqs. 7–14)
+
+- `packed_bed` is a unit with internal states (§ 4.8), so one function serves the transient and the steady solve. States per cell: $C_i$ (5), $T$, $T_c$, and the activity $a$ if it is listed in `Unit.states`; otherwise $a$ is a parameter with one value per cell. The pressures $P$ are algebraic (`free`).
+- Species: $\varepsilon \partial_t C_i = -\partial_z(\varepsilon v_g C_i - D_{ae}\, \partial_z C_i) + a(1-\varepsilon)\rho_s \sum_j \nu_{ij}\eta_j R_j$.
+- Bed: $(\rho C_p)_\mathrm{eff}\, \partial_t T = \partial_z(k_{ae}\, \partial_z T) - \varepsilon\rho_g C_{pg} v_g\, \partial_z T + a(1-\varepsilon)\rho_s \sum_j (-\Delta H_j)\eta_j R_j - U_{w,HE}\, a_{r,HE}(T - T_c) - U_{w,HL}\, a_{r,HL}(T - T_e)$, with $(\rho C_p)_\mathrm{eff} = \varepsilon\rho_g C_{pg} + (1-\varepsilon)\rho_s C_{ps}$ and $T_e = 298$ K.
+- Coolant, co-current: $\rho_c C_{pc}\, \partial_t T_c = \partial_z(\lambda_c\, \partial_z T_c) - \rho_c C_{pc} v_c\, \partial_z T_c + U_{w,HE}\, a_{c,HE}(T - T_c)$, $v_c = G_c/(\rho_c A_c)$. No coolant pressure drop.
+- Activity: $\partial_t a = -r_d a$ (§ 6.3). Pressure (Ergun, $u = \varepsilon v_g$): $dP/dz = -150(1-\varepsilon)^2\mu_g u/(d_p^2\varepsilon^3) - 1.75(1-\varepsilon)\rho_m u^2/(d_p\varepsilon^3)$, $P(0) = P_f$ **[A: Sun17 Eq. 12 writes $v_g$, which gives a drop larger than $P_f$ at GHSV 25,000 h$^{-1}$]**.
+- Velocity (Sun17 Eq. 13): $v_g = v_{gf} C_t/C_{tf}$. It does not force $C_t = P/(RT)$. At the base case $C_t RT/P - 1$ is between 0.20 and 0.38 along the bed, so gas concentrations exceed the ideal-gas value by that much. The energy balances are non-conservative with constant $\Delta H_j$. All three are the paper's model and are kept.
+- Boundary conditions at $z = 0$: $\varepsilon v_{gf} C_{if} = \varepsilon v_g C_i - D_{ae}\, \partial_z C_i$; $\varepsilon\rho_{gf} C_{pg} v_{gf}(T_f - T) = -k_{ae}\, \partial_z T$; $G_c C_{pc}/A_c\, (T_{cf} - T_c) = -\lambda_c\, \partial_z T_c$. The heat capacities are those of the feeds **[A: Sun17 does not say; the gas at $z = 0^+$ has an 8 % larger $C_{pg}$, which would lower the temperatures by about 3 K]**. At $z = L$ all gradients are zero. Initially $T = T_c = 550$ K with gas of feed composition at $P_f$ **[A: the initial gas]**.
+- Finite volumes with cell widths $\Delta z_i$. The face value is extrapolated from the upstream cell with the mean of the gradients on its two sides, $d_i = \tfrac14 \Delta z_i(g_{i-1/2} + g_{i+1/2})$ (second-order upwind-biased), and bounded by the cell value: $c_{i+1/2} = c_i + d_i/\sqrt{1 + (d_i/c_i)^2}$. The bound changes smooth solutions at third order only and has continuous derivatives for $c_i > 0$. The face value lies in $(0, 2c_i)$, so an empty cell has no outflow and the semi-discrete concentrations stay non-negative without clamping. It keeps concentrations positive but does not suppress small over- and undershoots at an unresolved front.
+- Alternatives tried: central differences oscillate (cell Péclet number about $2\Delta z/d_p$). With van Leer's limiter the BDF steps stayed near 1 ms, and a limiter with continuous slope gave two stable steady states on 40 cells (0.013 K apart at the outlet). The scheme above gives one from both starting points.
+- Boundary faces: the total species flux at $z = 0$ is the feed's, so elements are conserved to round-off; the inlet face value follows from the boundary condition with the gradient over half a cell. Dispersion and conduction vanish at the outlet face, and the outlet streams take the face values. Heat is transported by the same flux code, as $-\partial_z(mT - k\, \partial_z T) + T\, \partial_z m$ with $m$ the convected heat capacity.
+- Grid: faces at $z/L = (e^{\beta s} - 1)/(e^\beta - 1)$, $s$ uniform, $\beta = 4$ by default (`stretch`). The base-case front at the inlet is a few $d_p$ long: on 100 uniform cells the steady outlet temperature is 8.4 K off, on 100 stretched cells 0.3 K. The price is paid when the thermal wave of the start-up leaves the bed through the wide last cells (around 300 s): the outlet temperature then undershoots. At 300 s it is 575 and 580 K on 100 cells with $\beta = 0$ and 4, but 565, 525 and 500 K on 50 cells with $\beta = 2$, 3 and 4. Use a small `stretch` or more cells when the outlet history during start-up matters.
+- `bed_report` returns $X_\mathrm{CO_2}$, $S_\mathrm{CH_4}$, $Y_\mathrm{CH_4}$ (Sun17 Eqs. 25–27), the hot spot, pressure drop, element closure, the $C_t$ deviation, $\mathrm{Re}_c$ with a `laminar` flag that is false once any cell reaches 2030 (§ 6.6), and $\mathrm{Pe}_m$, $\mathrm{Pe}_h$, $\mathrm{Da}_j$, $\mathrm{St}$.
+- Checks:
+  - The flux code with a first-order reaction against the closed form of Wehner and Wilhelm at $(\mathrm{Pe}, \mathrm{Da}) = (5, 1), (20, 3), (100, 5)$, uniform and stretched ($\beta = 2$): fitted orders 1.89–2.00 in the $L_2$ norm and at the outlet, on grids that resolve the outlet layer of thickness $1/\mathrm{Pe}$ (320 uniform cells at Pe = 100: outlet error $1.6 \times 10^{-4}$ relative).
+  - With dispersion and conduction scaled by $10^{-6}$, the bed against a plug-flow model written separately in NumPy on molar fluxes (its own kinetics, effectiveness factors, Ergun and heat exchange; shared property fits) and solved by SciPy LSODA: at 400 cells the outlet differs by 1.6 mK, the coolant outlet by 0.3 mK, the flows by $4 \times 10^{-6}$ of the total and the pressure by 3 mPa.
+  - Heat balance of the steady base case on 25 cells: the heat of reaction from the outlet flows, less the heat taken up by the gas and the loss, equals the exchange term of the bed (40.0 kW) to $10^{-8}$, and this equals the enthalpy rise of the salt to $10^{-4}$ (measured $10^{-5}$).
+  - Base case on 50, 100, 200 and 400 cells: observed order 2.00–2.02 in $X_\mathrm{CO_2}$, peak, outlet and coolant outlet temperature. At 100 cells the errors against the extrapolated values are $2 \times 10^{-4}$, 0.27, 0.28 and 0.17 K.
+  - C, H and O flows at the outlet equal the inlet to $10^{-10}$ (measured $2 \times 10^{-16}$). A transient from the initial condition to 5000 s reaches the Newton solution, started from a coarser grid, within $10^{-8}$ relative at rtol $10^{-6}$ (measured $4 \times 10^{-10}$; the remainder follows the tolerance, $4 \times 10^{-8}$ at $10^{-5}$ and $3 \times 10^{-13}$ at $10^{-7}$). At 20 s the transient equals SciPy Radau on the same right-hand side, with the pressures eliminated, to $10^{-6}$ (measured $7 \times 10^{-8}$).
+  - Steady derivatives of the outlet in GHSV, $T_f$, $P_f$, $T_{cf}$, $G_c$, $\varepsilon$, $d_p$, $a$ and $U_{w,HE}$ against central differences, to $10^{-4}$.
+
+### 6.8 Geometry and operating conditions (Sun17 Tables 1–2, Eqs. 28–29)
+
+- `BED`: $D_r = 0.2$, $D_c = 0.02$, $d_w = 0.002$, $d_p = 0.003$, $L = 1$ m, 13 tubes, $\varepsilon = 0.4$ **[A: not given in Sun17 or Sun16]**. These, $\rho_s$, $\lambda_w$, $U_{w,HL}$, $T_e$, the activity and the factors `f_D`, `f_k`, `f_U` on axial dispersion, axial conduction (bed and coolant) and $U_{w,HE}$ are numeric unit parameters that can be overridden and differentiated (§ 4.3). The kinetics are the reaction set of § 3.6, with optional parameters `k`.
+- The unit has two inlets and two outlets, gas and coolant. The coolant is one pseudo-component of 1 kg/mol, so its flow is $G_c$ in kg/s.
+- `bed_streams` gives the inlets from the operating conditions, as differentiable functions: $F_{tf} = C_{tf} A_r L\, \mathrm{GHSV}$ with $C_{tf} = P_f/(RT_f)$ and GHSV in s$^{-1}$, hence $v_{gf} = \mathrm{GHSV}\, L/\varepsilon$; $G_c = r\, G_{c,0}$ with $G_{c,0} = y_{\mathrm{CO_2},f}\, \Delta H_\mathrm{III} F_{tf}/(C_{pc}(T_{cf}) \cdot 300\,\mathrm{K})$.
+- Base case ([example](../examples/sabatier_reactor.py)): $\mathrm{H_2 : CO_2} = 4$, $T_f = 650$ K **[A: the paper's range is 650–700 K]**, $T_{cf} = 415$ K, $P_f = 5$ bar, GHSV 5000 h$^{-1}$, $G_c/G_{c,0} = 0.4$. Extrapolated in the grid: $X_\mathrm{CO_2} = 0.7258$, peak 969.0 K about 7 mm from the inlet, outlet 878.5 K, coolant outlet 688.9 K; pressure drop 0.11 bar, $\mathrm{Re}_c$ 19–222.
+
+### 6.9 Deactivation runs
+
+- `bed_unit(..., deactivation=True)` makes the activity a state per cell, starting from `a` (1 by default). Gas and temperatures change in seconds to minutes and the activity in hours. The whole DAE is integrated directly, without a quasi-steady approximation.
+- Base case (§ 6.8) with fresh catalyst and the cold start of § 6.7. The catalyst at the hot spot dies first (activity 0.55 after 1 h, 0.06 after 5 h), and the hottest point moves from 10 mm at 1 h to 45 mm at 10 h while $X_\mathrm{CO_2}$ hardly changes. After 14.6 h the reaction front leaves the inlet region, crosses the bed in about 0.2 h as a wave at 970–990 K, and $X_\mathrm{CO_2}$ falls from 0.72 to 0.22. Afterwards the bed is near 610–680 K except for a weak reaction zone at the outlet (706 K), and hardly changes up to 100 h.
+
+  | $t$ [h] | 1 | 5 | 10 | 14 | 20 | 50 | 100 |
+  |---|---|---|---|---|---|---|---|
+  | $X_\mathrm{CO_2}$ | 0.7257 | 0.7252 | 0.7241 | 0.7226 | 0.2226 | 0.2224 | 0.2221 |
+  | outlet $T$ [K] | 878.7 | 879.4 | 880.7 | 882.3 | 706 | 706 | 705 |
+
+  Values on 3200 cells. ![Deactivation run](../benchmarks/sabatier_deactivation.png)
+- Grid: `bed_widths(n)` puts cells with a density proportional to $1/(z/L + 0.02) + 8$. The inlet-clustered grid of § 6.7 is too coarse downstream once the front moves. Refinement on `bed_widths`:
+
+  | cells | $X_\mathrm{CO_2}$, 10 h | $X_\mathrm{CO_2} < 0.4$ from [h] | $X_\mathrm{CO_2}$, 100 h |
+  |---|---|---|---|
+  | 200 | 0.72395 | 14.65 | 0.217 |
+  | 400 | 0.72406 | 14.79 | 0.232 |
+  | 800 | 0.72409 | 14.85 | 0.224 |
+  | 1600 | 0.72410 | 14.86 | 0.223 |
+  | 3200 | 0.72410 | 14.86 | 0.222 |
+
+  Before the front leaves, the observed order is 1.8 and 200 cells are enough. The state after it depends on how the front is resolved while it crosses the bed: on 60 cells it leaves only after 20 h, and on 60 and 100 cells the bed goes out completely ($X = 0.04$ and 0.06). Quote it from 800 cells or more. A nearly uniform grid (1600 cells, density $1/(z/L + 0.02) + 30$) gives 14.85 h and 0.224. The time tolerance changes $X$ at 100 h by $5 \times 10^{-4}$ on 800 cells (rtol $10^{-5}$ to $10^{-6}$). Together: $14.86 \pm 0.02$ h and $0.222 \pm 0.003$.
+- `eoflow.bdf` uses dense matrices, so its cost grows steeply with the number of cells: 100 h take 42 s on 60 cells (7117 steps) and 154 s on 100 (10,285 steps), with compilation. The fine grids are solved by SUNDIALS IDAS on a second implementation of the bed in CasADi (`benchmarks/sabatier_idas.py`) with a sparse Jacobian.
+- The time scale rests on the reading of $k_{d0}$ in § 6.3. While the gas is quasi-steady, multiplying $k_{d0}$ by a factor divides all times above by it.
+- Against Sun17, feed at 650 K, 5 bar, $G_c/G_{c,0} = 0.4$, no parameter adjusted. The paper's values are read from its plots, to about 0.01 in $y$, 0.02 in $X$ and 10 K. Ours are on 800 cells; 400 cells change them by at most 0.001 and 1 K. The paper reports no conversion for Fig. 2; it follows from $y$ by Sun17 Eq. 25.
+
+  | case | | $X_\mathrm{CO_2}$ | $S_\mathrm{CH_4}$ | peak $T$ [K] | outlet $T$, $T_c$ [K] |
+  |---|---|---|---|---|---|
+  | Fig. 2a: 1000 h$^{-1}$, 10 h | Sun17 | 0.94 | 1.0 | 875 | 642, 650 |
+  | | here | 0.774 | 0.947 | 938 | 822, 817 |
+  | Fig. 2b: 1000 h$^{-1}$, 10,000 h | Sun17 | 0.78 | 1.0 | 765 | 677, 677 |
+  | | here | 0.215 | 0.984 | 665 | 617, 598 |
+  | Fig. 3a: 25,000 h$^{-1}$, start of the curve (100–300 h) | Sun17 | 0.78 | 0.98 | | |
+  | | here, 100 h | 0.254 | 0.882 | 812 | 754, 497 |
+  | Fig. 3a: 25,000 h$^{-1}$, 10,000 h | Sun17 | 0.56 | 0.98 | | |
+  | | here | 0.094 | 0.886 | 721 | 635, 473 |
+
+  The paper's figures are not reproduced.
+  - Fig. 2a contradicts the paper's own heat balance. At $X = 0.94$ the reaction releases $0.2 \cdot 0.94 \cdot 164.9 = 31$ kJ per mol of feed. By Sun17 Eq. 29 the salt at 0.4 $G_{c,0}$ takes up 44 J/K per mol of feed, hence 10 kJ from 415 to 650 K, the gas leaves at its feed temperature, and the heat loss at 0.01 W/(m$^2$ K) is negligible. Both outlets are at methanation equilibrium at their own temperature ($p_\mathrm{CO_2} p_\mathrm{H_2}^4 / (p_\mathrm{CH_4} p_\mathrm{H_2O}^2)$ is $1.9 \times 10^{-4}$ against $K_\mathrm{III}(650\,\mathrm{K}) = 2.2 \times 10^{-4}$ bar$^2$ in the paper, 0.302 against 0.302 here), so the different conversions follow from the different temperatures. As a diagnostic only, three times the salt flow ($1.2\, G_{c,0}$) gives $y = (0.023, 0.092, 0.000, 0.590, 0.295)$ and 661 K here, against $(0.02, 0.08, 0, 0.60, 0.30)$ and 642 K in the paper, still with a hotter peak (936 K).
+  - The slow decline over 10,000 h is not explained. Here the hot spot at 1000 h$^{-1}$ has moved to 0.69 m after 30 h, and $X$ falls from 0.743 to 0.51 at 100 h (0.50 on 400 cells), 0.32 at 1000 h and 0.215 at 10,000 h. With the larger salt flow the bed goes out before 100 h ($X = 0.04$). A lower hot spot slows deactivation, but the 60 K difference is a factor of about 5 in $k_d$, not enough.
+- Against a 2022 course project on the same type of reactor (10 bar, 1000 h$^{-1}$, $T_f = 673$ K, $T_{cf} = 550$ K, 0.1 $G_{c,0}$, $d_p = 5$ mm, 9 tubes, $\varepsilon = 0.5$, $\rho_s = 1274$ kg/m$^3$), as a sanity check: it reports $X = 0.87$, peak 845 K and outlet 765 K at 50 h, and this model with fresh catalyst gives 0.735, 1011 K and 977 K (200 cells). The project uses other rate constants, another deactivation law, a pressure profile fixed in advance and a heat loss 1000 times larger, 10 W/(m$^2$ K). Its heat balance has the same gap: 29 kJ per mol of feed released, about 5 kJ taken up by gas and salt and 2 kJ lost.
+- Checks (`tests/test_reactor_transient.py`, `benchmarks/sabatier_deactivation.py`):
+  - The CasADi model, which shares only the property fits, has the same right-hand side at random states to $10^{-12}$ relative.
+  - 100 h on 60 cells, `bdf` at rtol = atol = $10^{-5}$ against IDAS at $10^{-7}$: largest differences $2 \times 10^{-5}$ in $X_\mathrm{CO_2}$, 0.03 K in $T$ and $1.1 \times 10^{-4}$ in $a$, across the loss of the front. The activity stays in $[0, 1]$ and does not increase in any cell.
+  - $dX_\mathrm{CO_2}/dT_f$ by forward mode through `bdf` on 40 cells against central differences of the IDAS model: $-4.668 \times 10^{-5}$ K$^{-1}$ at 10 h (relative difference $6 \times 10^{-7}$) and $9.44 \times 10^{-4}$ K$^{-1}$ at 100 h ($9 \times 10^{-4}$). These are derivatives of the 40-cell model.
+
+### 6.10 Steady states over space velocity and coolant flow
+
+- `benchmarks/sabatier_branch.py`: fresh catalyst ($a = 1$), 5 bar, § 6.8 geometry. The residual is the right-hand side of the assembled DAE (§ 4.5), so steady states, growth rates (§ 2.6) and transients use one function. $\lambda = \ln \mathrm{GHSV}$ or $G_c/G_{c,0}$. Cells: `bed_widths(n, inlet=0.005, uniform=2)`, 0.09 mm at the inlet and 0.27 mm at 1 cm for 400 cells. The areas of § 6.6 enter through the unit only.
+- **Result: no turning point between 1000 and 25,000 h$^{-1}$ at the base case** ($T_f = 650$ K, $G_c/G_{c,0} = 0.4$), so the branch passes through no ignition or extinction: the bed is ignited throughout. The hot spot moves continuously from 2.7 to 36 mm.
+
+  | GHSV [h$^{-1}$] | $X_\mathrm{CO_2}$ | $S_\mathrm{CH_4}$ | peak $T$ [K] | at [mm] | outlet $T$, $T_c$ [K] | outlet $P$ [bar] | $\mathrm{Re}_c$ |
+  |---|---|---|---|---|---|---|---|
+  | 1000 | 0.7766 | 0.949 | 963.2 | 2.7 | 819.9, 814.9 | 4.99 | 4–70 |
+  | 2500 | 0.7525 | 0.917 | 966.5 | 4.6 | 844.7, 767.1 | 4.96 | 10–151 |
+  | 5000 | 0.7258 | 0.848 | 969.0 | 7.3 | 878.5, 688.9 | 4.89 | 19–222 |
+  | 10,000 | 0.7100 | 0.757 | 971.7 | 12.9 | 906.7, 610.7 | 4.65 | 39–294 |
+  | 25,000 | 0.6944 | 0.653 | 972.8 | 36.0 | 915.8, 532.2 | 3.34 | 97–412 |
+
+  ![Steady states](../benchmarks/sabatier_branch.png)
+- Evidence:
+  - Grid: the table is on 800 cells. From 400 to 800 cells $X$ changes by at most $10^{-5}$, the peak and outlet temperatures by 0.01 K; from 100 cells by $2 \times 10^{-4}$ and 0.2 K. The branch has no fold on 100, 200 and 400 cells.
+  - Stability: the growth rate is negative at every point of the branch, below $-0.030$ s$^{-1}$ (100 and 200 cells).
+  - Transients of 20,000 s on 60 cells at 1000, 5000 and 25,000 h$^{-1}$, each from a bed at 415 K (the coldest feed) and at 1000 K (hotter than any steady state), end on the Newton state within $9 \times 10^{-9}$ (scaled by 90 mol/m$^3$ and 300 K). This does not prove that no separate extinguished state exists, but neither start finds one.
+  - Trend: the steepest response of a cell temperature, which is infinite at a fold, is 250, 830 and 3400 K per unit of $\ln \mathrm{GHSV}$ for feeds at 700, 650 and 600 K (200 cells). None of the three has a fold in the range.
+- Coarse grids invent multiplicity. On 50 cells of the default `bed_widths` (4.5 mm at the inlet) the same branch has four turning points, at 17,912, 16,248, 23,872 and 22,460 h$^{-1}$: the front sticks to a cell and then jumps to the next. The growth rate changes sign at them as at real folds, so only refinement shows that they are artefacts; on 100 cells of either grid they are gone.
+- Control with a real fold: with a feed at 500 K, below the operating range of 650–700 K, the front near the inlet is lost at a turning point, at 4023.1, 4026.2 and 4027.6 h$^{-1}$ on 200, 400 and 800 cells ($4029 \pm 2$, observed order 1.1), with $X = 0.736$ and the peak of 956.7 K at 14 mm. The growth rate passes through zero there ($-1.0 \times 10^{-4}$ and $+1.7 \times 10^{-4}$ s$^{-1}$ at the neighbouring points, 200 cells). Transients of 50,000 s from the ignited state keep the hot spot at 11.6 mm at 0.99 of this space velocity; at 1.01 it moves to 39 mm. Beyond the fold the front moves downstream at nearly constant GHSV into wider cells, where 200 cells give another turning point (4011 h$^{-1}$) that 400 cells do not. That part of the branch is not resolved, and the ignition point is not reported.
+- Coolant flow at 5000 h$^{-1}$ (800 cells), again without turning point, with growth rates below $-0.09$ s$^{-1}$ (100 cells):
+
+  | $G_c/G_{c,0}$ | $X_\mathrm{CO_2}$ | $S_\mathrm{CH_4}$ | peak $T$ [K] | outlet $T$, $T_c$ [K] | $\mathrm{Re}_c$ |
+  |---|---|---|---|---|---|
+  | 0.08 | 0.7085 | 0.655 | 969.3 | 937.3, 923.4 | 4–92 |
+  | 0.20 | 0.7127 | 0.767 | 969.2 | 906.8, 805.0 | 10–171 |
+  | 0.40 | 0.7258 | 0.848 | 969.0 | 878.5, 688.9 | 19–222 |
+  | 0.60 | 0.7391 | 0.890 | 968.9 | 859.4, 630.3 | 29–248 |
+  | 0.77 | 0.7501 | 0.914 | 968.8 | 846.1, 599.3 | 37–264 |
+
+  More salt cools the bed behind the front, where methanation is favoured by a lower temperature: the yield $X S$ rises from 0.464 to 0.685. $X$ itself has a shallow minimum of 0.70845 at $G_c/G_{c,0} = 0.09$ (100, 200 and 400 cells): the outlet is at equilibrium, and the equilibrium conversion is lowest, 0.7085, near 934 K, above which CO formation outweighs the loss of methanation. The peak hardly responds, because the front is over within a few mm. Sun17 Fig. 10a also rises with the salt flow at 100 h, but for biogas at 2 bar and 10,000 h$^{-1}$, so the numbers are not comparable.
+- $\mathrm{Re}_c \le 412$ at every tabulated point, far from the jump of the coolant correlation at 2030 (§ 6.6); the benchmark marks rows that reach it. The salt leaves above the 773 K limit of its property table (§ 6.5) at 1000 h$^{-1}$ (815 K) and at $G_c/G_{c,0} = 0.08$ and 0.20 (923 and 805 K), where the fits are extrapolated.
+- Checks (`tests/test_continuation.py`, slow): the branch without fold and its values on 100 cells, transients from both starts at 1000 and 25,000 h$^{-1}$ on 40 cells within $10^{-6}$, the 500 K fold with its change of stability and a transient on each side, and the coolant study.
+
+### 6.11 Estimation of deactivation and rate parameters
+
+- `benchmarks/sabatier_estimation.py`: synthetic measurements from transient runs with deactivation (§ 6.9), fitted with the tools of § 5.2 through `bdf` and its forward sensitivities (§ 2.5). No change to `eoflow` is needed: a unit function around `packed_bed` takes the parameter vector as a numeric unit parameter, passes the rate constants on as `k`, and scales $\partial_t a$, which is linear in $k_d$.
+- Experiments: three runs of 10 h with fresh catalyst, feed at 700 K, $G_c/G_{c,0} = 0.4$, at (25,000 h$^{-1}$, 10 bar), (15,000 h$^{-1}$, 10 bar) and (25,000 h$^{-1}$, 5 bar). The bed is preheated to 700 K; from the 550 K of § 6.7 the start-up takes almost four times the steps.
+- Measurements at 0.5, 1, 2, 3, 4, 6, 8 and 10 h: CO2, CO and CH4 mole fractions of the dried product ($\sigma = 0.002$; H2 is the balance) and six bed thermocouples at 20, 50, 100, 200, 400 and 700 mm ($\sigma = 1$ K). $m = 216$, independent normal noise with known $\sigma$. The positions of the thermocouples are taken as exact.
+- Parameters: $k(T) = \exp[\ln k_\mathrm{ref} - e\,(T_\mathrm{ref}/T - 1)]$ with $e = E/(R T_\mathrm{ref})$, $T_\mathrm{ref} = 980$ K for the deactivation and 950 K for the others. At 980 K the correlation of $\ln k_{d,\mathrm{ref}}$ and $e_d$ is $-0.07$; at 950 K it is $-0.85$. For the seven estimated parameters $\kappa(J/\sigma)$ is 485, against 990 with $(\ln A, e)$.
+- Identifiability, from $J/\sigma$ at the truth, before any fit (95 % half-widths by `fisher_ci`):
+
+  | free parameters | rank | $\kappa$ | result |
+  |---|---|---|---|
+  | all 16 constants of § 6.2 and 6.3 | 16 | $9.5 \times 10^4$ | the constants of CO, H2 and CH4 adsorption are undetermined ($\pm 3.9$, $\pm 120$, $\pm 5.3$ in $\ln K$), $\ln K_\mathrm{H_2O}$ $\pm 0.71$; $\ln k_\mathrm{I}$ and $\ln k_\mathrm{II}$ only $\pm 1.1$ |
+  | deactivation and reactions, 8 | 8 | 858 | $E_\mathrm{II}$ $\pm 34\,\%$, the others at most $\pm 0.20$ in $\ln k$ and $\pm 9\,\%$ in $E$ |
+  | without $E_\mathrm{II}$, 7 | 7 | 485 | estimated, table below |
+
+  Full rank here does not mean identifiable. **The eight adsorption constants and $E_\mathrm{II}$ are not estimated** but fixed at their values in § 6.2, so the intervals of the others hold only if those values are right. In real data an error in them would bias the rate constants. $k_{d0}$ and $E_d$ depend on them little: with all 16 free their half-widths are 0.025 and 0.57.
+- Data: the CasADi/IDAS model (§ 6.9) on 400 cells at rtol $10^{-6}$; 800 cells change it by at most $0.003\,\sigma$. It has its own code and integrator but the same equations, finite-volume scheme and property fits, so errors of the model itself are not tested.
+- Grid of the fitted model: `bed_widths(50, inlet=0.005, uniform=2)`. Largest difference from the 400-cell data, and largest shift of an estimate over its half-width (linearized, $J^+ \Delta y$):
+
+  | cells | gas [$\sigma$] | $T$ [$\sigma$] | shift |
+  |---|---|---|---|
+  | 40 | 0.064 | 0.20 | 0.19 ($\ln k_d$) |
+  | 50 | 0.040 | 0.09 | 0.09 ($\ln k_d$) |
+  | 50, `bdf` at rtol $10^{-5}$ (the fitted model) | 0.055 | 0.10 | 0.05 ($\ln k_d$) |
+  | 60 | 0.028 | 0.06 | 0.05 ($\ln k_\mathrm{III}$) |
+  | 40, default `bed_widths` | 2.1 | 17 | 10 |
+  | 50, default `bed_widths` | 16 | 111 | not meaningful |
+
+  A fit to the noise-free 400-cell data gives the shift of the third row (0.05). The default grading, made for the runs of § 6.9, is not usable here with so few cells.
+- Fit: `levenberg_marquardt` on the deviations from the first guess over approximate half-widths, `tol` $10^{-3}$. With the parameters themselves as unknowns the stopping test is dominated by the largest of them and the iteration continues in the integration noise (0.005 half-widths). From a guess 0.2 off in every $\ln k$ and 5 % off in every $E$ the first dataset converges, through trial points far from the data ($\tfrac12\|r\|^2$ up to $8 \times 10^5$, 107 at the end). Its estimate is the first guess for all datasets.
+- Coverage over 100 seeded datasets (seeds `[20261226, i]`); the central 99 % band of $\mathrm{Binomial}(100, 0.95)$ is $[89, 100]$. No fit failed; a failed fit would count as a miss.
+
+  | | $\ln k_{d,\mathrm{ref}}$ | $E_d$ | $\ln k_\mathrm{I,ref}$ | $\ln k_\mathrm{II,ref}$ | $\ln k_\mathrm{III,ref}$ | $E_\mathrm{I}$ | $E_\mathrm{III}$ | joint |
+  |---|---|---|---|---|---|---|---|---|
+  | truth ($k$ in the units of § 6.2, 1/s for $k_d$; $E$ in kJ/mol) | $-6.665$ | 178.0 | 5.111 | 5.515 | 3.208 | 240.1 | 243.9 | |
+  | 95 % half-width | 0.0079 | 3.2 | 0.19 | 0.14 | 0.13 | 15.6 | 6.0 | |
+  | covered, 50 cells | 92 | 95 | 96 | 95 | 98 | 94 | 96 | 96 |
+  | covered, 40 cells | 88 | 95 | 98 | 96 | 98 | 93 | 96 | 95 |
+
+  On 40 cells $\ln k_d$ falls outside the band. Its mean deviation, $+0.20 \pm 0.06$ half-widths, agrees with the linearized shift of 0.16 for `bdf` on 40 cells. The fitted model uses 50 cells for that reason; on the same datasets the mean deviation is then $+0.10 \pm 0.06$, with 0.05 predicted.
+- Checks (`tests/test_reactor_estimation.py`): the fitted model has the same right-hand side as the CasADi model at perturbed parameters to $10^{-11}$ relative (fast suite). Slow: `jacfwd` through `bdf` against central differences of the IDAS model on the same grid, for the first run, at most $1.5 \times 10^{-3}$ of the largest entry of each column; rank, half-widths and grid shift of the design; the first six datasets.

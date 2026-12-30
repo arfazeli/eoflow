@@ -225,10 +225,15 @@ def salt_viscosity(T):
 
 
 def areas(D_r, D_c, d_w, N):
-    """Cross-sections A_r, A_c (m^2) and wall areas per volume a_r,HE, a_c,HE, a_r,HL (1/m)."""
+    """Cross-sections A_r, A_c (m^2) and wall areas per volume a_r,HE, a_c,HE, a_r,HL (1/m).
+
+    Both sides exchange over the outer tube surface, so A_r a_r,HE = A_c a_c,HE and the coolant
+    receives the heat that the bed gives off.
+    """
     A_r = jnp.pi / 4.0 * (D_r**2 - N * (D_c + 2.0 * d_w) ** 2)
     A_c = N * jnp.pi / 4.0 * D_c**2
-    return A_r, A_c, N * jnp.pi * (D_c + 2.0 * d_w) / A_r, 4.0 / D_c, jnp.pi * D_r / A_r
+    tubes = N * jnp.pi * (D_c + 2.0 * d_w)  # m^2 per m of bed
+    return A_r, A_c, tubes / A_r, tubes / A_c, jnp.pi * D_r / A_r
 
 
 def axial_dispersion(D_m, v_g, eps, d_p):
